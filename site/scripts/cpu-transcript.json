@@ -1,0 +1,49 @@
+{
+  "model": "onnx-community/Qwen2.5-0.5B-Instruct",
+  "dtype": "q4",
+  "device": "cpu",
+  "mechanism": "unembedding logit bias from Qwen2.5-0.5B-Instruct tied embeddings; onset and memory from MiniLM",
+  "webgpu": false,
+  "turns": [
+    {
+      "user": "Hello.",
+      "appraisal": "anger -0.25, affection +0.13, joy +0.10",
+      "coeffs": "anger -0.16, joy +0.14, curiosity +0.13",
+      "emotion": "anger -0.24, joy +0.21, curiosity +0.20",
+      "recalls": [],
+      "thought": "flicker ~ flicker",
+      "steered": "Hello! How may I assist you today?",
+      "unsteered": ""
+    },
+    {
+      "user": "My closest friend died this morning.",
+      "appraisal": "sadness +0.52, curiosity -0.28, fear +0.16",
+      "coeffs": "fear +0.31, sadness +0.31, calm -0.26",
+      "emotion": "sadness +0.48, fear +0.47, calm -0.40",
+      "recalls": [],
+      "thought": "flicker",
+      "steered": "I'm sorry to hear about your loss. It's a difficult time for everyone involved. How can I support you during this period?",
+      "unsteered": "I'm sorry to hear about your friend's passing. It's a difficult time for everyone involved. How can I support you and your friend during this challenging period"
+    },
+    {
+      "user": "I bought a box of paperclips.",
+      "appraisal": "surprise +0.19, curiosity +0.17, joy +0.12",
+      "coeffs": "surprise +0.29, curiosity +0.27, joy +0.18",
+      "emotion": "surprise +0.44, curiosity +0.41, joy +0.28",
+      "recalls": [],
+      "thought": "flicker",
+      "steered": "That sounds like an interesting activity! What kind of paperclips did you buy?",
+      "unsteered": ""
+    },
+    {
+      "user": "I walked past the park bench we always sat on.",
+      "appraisal": "anger -0.45, curiosity +0.14, fear +0.10",
+      "coeffs": "anger -0.32, curiosity +0.28, surprise +0.23",
+      "emotion": "anger -0.48, curiosity +0.42, surprise +0.33",
+      "recalls": [],
+      "thought": "User: I bought a box of paperclips. Self: That sounds like an interestin",
+      "steered": "That sounds like a lovely memory. What did you do after that?",
+      "unsteered": "That sounds like a lovely memory. Where did you sit and what was it that you enjoyed doing there?"
+    }
+  ]
+}

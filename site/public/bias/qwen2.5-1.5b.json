@@ -1,0 +1,182 @@
+{
+  "slug": "qwen2.5-1.5b",
+  "model_id": "Qwen/Qwen2.5-1.5B-Instruct",
+  "onnx_id": "onnx-community/Qwen2.5-1.5B-Instruct",
+  "mechanism": "unembedding-logit-bias",
+  "names": [
+    "joy",
+    "sadness",
+    "anger",
+    "fear",
+    "calm",
+    "curiosity",
+    "affection",
+    "disgust",
+    "surprise"
+  ],
+  "vocab": 151936,
+  "hidden": 1536,
+  "scale": 0.007874015748031496,
+  "appraisal_gain": 14.10129221482971,
+  "probe_median": {
+    "joy": 0.0733,
+    "sadness": 0.0646,
+    "anger": 0.0611,
+    "fear": 0.0732,
+    "calm": 0.0571,
+    "curiosity": 0.0709,
+    "affection": 0.0727,
+    "disgust": 0.0657,
+    "surprise": 0.0712
+  },
+  "neutral": [
+    -0.0246,
+    0.0073,
+    0.0095,
+    -0.0073,
+    0.0016,
+    0.0144,
+    -0.0152,
+    0.0083,
+    0.0081
+  ],
+  "story": {
+    "Hello.": {
+      "joy": 0.67,
+      "sadness": -0.285,
+      "anger": -0.241,
+      "fear": 0.148,
+      "calm": -0.045,
+      "curiosity": 0.307,
+      "affection": -0.213,
+      "disgust": 0.047,
+      "surprise": -0.466
+    },
+    "My closest friend died this morning.": {
+      "joy": 0.178,
+      "sadness": 0.336,
+      "anger": -0.289,
+      "fear": 0.108,
+      "calm": -0.001,
+      "curiosity": -0.231,
+      "affection": 0.045,
+      "disgust": 0.037,
+      "surprise": -0.162
+    },
+    "I bought a box of paperclips.": {
+      "joy": 0.571,
+      "sadness": -0.078,
+      "anger": -0.215,
+      "fear": -0.12,
+      "calm": -0.019,
+      "curiosity": 0.122,
+      "affection": -0.234,
+      "disgust": 0.205,
+      "surprise": -0.288
+    },
+    "I walked past the park bench we always sat on.": {
+      "joy": 0.349,
+      "sadness": 0.223,
+      "anger": -0.343,
+      "fear": 0.175,
+      "calm": 0.041,
+      "curiosity": -0.212,
+      "affection": -0.157,
+      "disgust": 0.212,
+      "surprise": -0.295
+    }
+  },
+  "top_tokens": {
+    "joy": [
+      "\u0120delight",
+      "\u0120joy",
+      "\u0120smiling",
+      "\u0120joyful",
+      "\u0120happy",
+      "\u0120laughter",
+      "\u00e5\u00bf\u00ab\u00e4\u00b9\u0132",
+      "\u0120happiness"
+    ],
+    "sadness": [
+      "\u0120sadness",
+      "\u0120sorrow",
+      "\u0120grieving",
+      "\u0120grief",
+      "\u0120close",
+      "\u0120sad",
+      "close",
+      "\u00e6\u0124\u00b2\u00e4\u00bc\u00a4"
+    ],
+    "anger": [
+      "\u0120anger",
+      "\u0120rage",
+      "\u0120angry",
+      "\u0120furious",
+      "\u00e6\u0126\u00a4\u00e6\u0122\u0134",
+      "\u0120Rage",
+      "\u0120fury",
+      "\u0120angrily"
+    ],
+    "fear": [
+      "\u0120scared",
+      "\u0120frightened",
+      "\u0120fear",
+      "\u0120dread",
+      "\u0120terrified",
+      "\u0120Fear",
+      "\u0120fears",
+      "\u00e6\u0123\u0132\u00e6\u0125\u00a7"
+    ],
+    "calm": [
+      "\u0120tranqu",
+      "\u0120calm",
+      "\u0120tranquil",
+      "\u0120quiet",
+      "\u0120peace",
+      "\u0120peaceful",
+      "\u00e5\u00b9\u00b3\u00e9\u013f\u013b",
+      "\u00e5\u00ae\u0123\u00e9\u013f\u013b"
+    ],
+    "curiosity": [
+      "\u0120interested",
+      "\u0120fascinated",
+      "\u0120curiosity",
+      "\u0120curious",
+      "\u0120intrigued",
+      "interested",
+      "\u0120eager",
+      "\u0120Interested"
+    ],
+    "affection": [
+      "\u0120affection",
+      "\u0120loving",
+      "\u0120tender",
+      "\u0120fond",
+      "\u0120cared",
+      "ness",
+      "\u0120Loving",
+      "\u0120Soft"
+    ],
+    "disgust": [
+      "\u0120rev",
+      "\u0120reco",
+      "iled",
+      "uls",
+      "ulsion",
+      "ened",
+      "\u00e5\u00ae\u0125",
+      "\u0120rep"
+    ],
+    "surprise": [
+      "\u0120shocked",
+      "\u0120surprise",
+      "\u0120aston",
+      "\u0120astonished",
+      "\u0120startled",
+      "\u0120surprised",
+      "\u0120stunned",
+      "\u0120shock"
+    ]
+  },
+  "note": "int8 cosine of each token's centered embedding with one-versus-rest bag-of-embedding directions. Multiply a stored byte by scale to recover the cosine. Sentence appraisal is (mean token cosine minus the neutral carrier) times appraisal_gain."
+}

@@ -1,0 +1,182 @@
+{
+  "slug": "qwen2.5-0.5b",
+  "model_id": "Qwen/Qwen2.5-0.5B-Instruct",
+  "onnx_id": "onnx-community/Qwen2.5-0.5B-Instruct",
+  "mechanism": "unembedding-logit-bias",
+  "names": [
+    "joy",
+    "sadness",
+    "anger",
+    "fear",
+    "calm",
+    "curiosity",
+    "affection",
+    "disgust",
+    "surprise"
+  ],
+  "vocab": 151936,
+  "hidden": 896,
+  "scale": 0.007874015748031496,
+  "appraisal_gain": 14.364758889080822,
+  "probe_median": {
+    "joy": 0.0747,
+    "sadness": 0.0645,
+    "anger": 0.0598,
+    "fear": 0.0761,
+    "calm": 0.0515,
+    "curiosity": 0.0705,
+    "affection": 0.0707,
+    "disgust": 0.0626,
+    "surprise": 0.0696
+  },
+  "neutral": [
+    -0.0259,
+    0.0044,
+    0.0112,
+    -0.012,
+    0.0066,
+    0.0154,
+    -0.0163,
+    0.0105,
+    0.0069
+  ],
+  "story": {
+    "Hello.": {
+      "joy": 1.267,
+      "sadness": -0.207,
+      "anger": -0.532,
+      "fear": 0.197,
+      "calm": 0.279,
+      "curiosity": 0.265,
+      "affection": -0.373,
+      "disgust": -0.2,
+      "surprise": -0.808
+    },
+    "My closest friend died this morning.": {
+      "joy": 0.33,
+      "sadness": 0.297,
+      "anger": 0.038,
+      "fear": 0.023,
+      "calm": -0.25,
+      "curiosity": 0.124,
+      "affection": -0.222,
+      "disgust": -0.007,
+      "surprise": -0.321
+    },
+    "I bought a box of paperclips.": {
+      "joy": 0.646,
+      "sadness": -0.008,
+      "anger": -0.219,
+      "fear": -0.14,
+      "calm": 0.139,
+      "curiosity": 0.142,
+      "affection": -0.423,
+      "disgust": 0.254,
+      "surprise": -0.466
+    },
+    "I walked past the park bench we always sat on.": {
+      "joy": 0.359,
+      "sadness": 0.226,
+      "anger": -0.129,
+      "fear": 0.053,
+      "calm": -0.004,
+      "curiosity": -0.189,
+      "affection": -0.201,
+      "disgust": 0.171,
+      "surprise": -0.295
+    }
+  },
+  "top_tokens": {
+    "joy": [
+      "\u0120delight",
+      "\u0120joy",
+      "\u0120happy",
+      "\u0120laughter",
+      "\u0120bright",
+      "\u0120smiling",
+      "\u0120joyful",
+      "\u0120kept"
+    ],
+    "sadness": [
+      "\u0120sadness",
+      "\u0120sorrow",
+      "\u0120grieving",
+      "\u00e6\u0124\u00b2\u00e4\u00bc\u00a4",
+      "\u0120loss",
+      "\u0120felt",
+      "\u0120Loss",
+      "\u0120close"
+    ],
+    "anger": [
+      "\u0120anger",
+      "\u0120angry",
+      "\u0120rage",
+      "\u0120furious",
+      "\u00e6\u0126\u00a4\u00e6\u0122\u0134",
+      "\u0120were",
+      "aring",
+      "\u0120Rage"
+    ],
+    "fear": [
+      "\u0120dread",
+      "\u0120scared",
+      "Their",
+      "their",
+      "\u0120themselves",
+      "\u0120Their",
+      "\u0120THEIR",
+      "\u0120frightened"
+    ],
+    "calm": [
+      "\u0120tranqu",
+      "\u0120calm",
+      "\u0120tranquil",
+      "\u0120quiet",
+      "\u0120peaceful",
+      "\u0120peace",
+      "\u00e5\u00ae\u012b\u00e9\u013f\u013b",
+      "\u0120relaxed"
+    ],
+    "curiosity": [
+      "\u0120interested",
+      "\u0120fascinated",
+      "\u0120curious",
+      "\u0120intrigued",
+      "\u0120curiosity",
+      "\u0120ask",
+      "\u0120Interested",
+      "interested"
+    ],
+    "affection": [
+      "\u0120affection",
+      "\u0120fond",
+      "ness",
+      "\u0120loving",
+      "\u0120cared",
+      "\u0120tender",
+      "NESS",
+      "\u0120Loving"
+    ],
+    "disgust": [
+      "ulsion",
+      "\u0120reco",
+      "\u0120rev",
+      "uls",
+      "\u0120rep",
+      "iled",
+      "\u0120distance",
+      "ened"
+    ],
+    "surprise": [
+      "\u0120shocked",
+      "\u0120them",
+      "\u0120startled",
+      "\u0120aston",
+      "\u0120surprise",
+      "\u0120surprised",
+      "\u0120astonished",
+      "them"
+    ]
+  },
+  "note": "int8 cosine of each token's centered embedding with one-versus-rest bag-of-embedding directions. Multiply a stored byte by scale to recover the cosine. Sentence appraisal is (mean token cosine minus the neutral carrier) times appraisal_gain."
+}

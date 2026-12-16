@@ -3,9 +3,12 @@
  *
  * Same equations as the Python package: pressure dissipates, channels track it
  * with separate onset and decay, mood lags, memory follows an exponential
- * forgetting curve, and a four-layer subconscious emits one thought. The mouth
- * is a fixed reply scored against topic + steering. It is not a language model,
- * and nothing here edits a transformer's residual stream — a page cannot.
+ * forgetting curve, and a four-layer subconscious emits one thought.
+ *
+ * `respond` still has the old planted mouth: a fixed line scored by cosine.
+ * The phone does not call it. `openTurn` / `closeTurn` take an appraisal and a
+ * semantic vector measured on a real model, and the coefficients they return
+ * are added to that model's logits. The words are not chosen here.
  */
 
 export interface Rule {
@@ -124,7 +127,7 @@ const CFG = {
   imaginedConf: 0.45,
   imaginedScale: 0.55,
   moodCongruent: 0.65,
-  minCosine: 0.4,
+  minCosine: 0.3,
   recallK: 3,
   reevoke: 1.05,
   seaNoise: 5,
@@ -371,6 +374,15 @@ export class Life {
   forgotten: { text: string; at: number }[] = [];
   messages: { role: string; content: string }[] = [];
   lastHidden: Float64Array | null = null;
+  /** Semantic vector of the last stored trace. Separate from the field's hidden size. */
+  lastSemantic: Float64Array | null = null;
+  private pending: {
+    user: string;
+    semantic: Float64Array;
+    z: Float64Array;
+    recalls: Recall[];
+    thought: Thought;
+  } | null = null;
   velocity = zeros(0);
   prevEmotion: Float64Array;
   charge = 0;
@@ -449,7 +461,7 @@ export class Life {
       const step = Math.min(CFG.dwellStep, left);
       this.pass(step);
       const ctx = this.lastHidden ?? latent(this.field, this.field.m);
-      thoughts.push(this.dream(ctx, step));
+      thoughts.push(this.dream(ctx, step, this.lastSemantic));
       left -= step;
     }
     return thoughts;
@@ -499,6 +511,87 @@ export class Life {
       recalls,
       thought,
       steeringNorm: norm(delta),
+      time: this.field.t,
+    };
+  }
+
+  /**
+   * Update pressure, memory, and the thought from a measured appraisal, then
+   * return the blend that should bias the real model's logits. `semantic` is
+   * the embedder vector used for recall; it is not the residual stream.
+   */
+  openTurn(text: string, appraisal: Float64Array, semantic: Float64Array): {
+    coeffs: Float64Array;
+    recalls: Recall[];
+    thought: Thought;
+    appraisal: Float64Array;
+  } {
+    const z = zeros(this.field.k);
+    const n = Math.min(z.length, appraisal.length);
+    for (let i = 0; i < n; i++) z[i] = Math.min(4, Math.max(-4, appraisal[i]));
+    const force = latent(this.field, z);
+    for (let i = 0; i < force.length; i++) force[i] *= CFG.appraisalGain;
+    this.impulse(force);
+    this.pass(CFG.settle);
+    const query = norm(semantic) > 1e-8 ? semantic : zeros(1);
+    const recalls = norm(semantic) > 1e-8 ? this.recall(query, this.field.a, this.field.t) : [];
+    for (const item of recalls) {
+      const kick = zeros(this.field.d);
+      const scale = CFG.reevoke * item.strength * Math.max(0, item.cosine) * item.trace.confidence;
+      for (let i = 0; i < kick.length; i++) kick[i] = scale * item.trace.emotionLatent[i];
+      this.impulse(kick);
+      this.rehearse(item.trace, this.field.t);
+    }
+    if (recalls.length) this.pass(CFG.reevokeSettle);
+    const anchor = latent(this.field, this.field.a);
+    const thought = this.dream(anchor, CFG.settle, norm(semantic) > 1e-8 ? semantic : null);
+    this.pass(0.8);
+    const coeffs = blend(this.field);
+    this.pending = {
+      user: text,
+      semantic: norm(semantic) > 1e-8 ? unit(semantic) : zeros(0),
+      z: clone(z),
+      recalls,
+      thought,
+    };
+    return { coeffs, recalls, thought, appraisal: z };
+  }
+
+  /** Store the real reply against the semantic vector of this turn. */
+  closeTurn(reply: string, replySemantic: Float64Array, unsteered = ""): Turn {
+    const pending = this.pending;
+    const user = pending?.user ?? "";
+    const z = pending?.z ?? zeros(this.field.k);
+    const userSem = pending?.semantic ?? zeros(0);
+    let key = userSem;
+    if (norm(replySemantic) > 1e-8 && userSem.length === replySemantic.length && userSem.length > 0) {
+      const replyU = unit(replySemantic);
+      const mixed = zeros(userSem.length);
+      for (let i = 0; i < mixed.length; i++) mixed[i] = 0.7 * userSem[i] + 0.3 * replyU[i];
+      key = unit(mixed);
+    } else if (norm(replySemantic) > 1e-8 && userSem.length === 0) {
+      key = unit(replySemantic);
+    }
+    const relevance = this.lastSemantic && key.length === this.lastSemantic.length ? Math.max(0, dot(unit(key), unit(this.lastSemantic))) : 0;
+    if (norm(key) > 1e-8) this.store(user, reply, key, relevance);
+    if (norm(key) > 1e-8) this.lastSemantic = clone(unit(key));
+    this.lastHidden = latent(this.field, z);
+    this.messages.push({ role: "user", content: user }, { role: "assistant", content: reply });
+    if (this.messages.length > 12) this.messages = this.messages.slice(-12);
+    this.pending = null;
+    return {
+      user,
+      reply,
+      unsteered,
+      appraisal: z,
+      emotion: clone(this.field.a),
+      mood: clone(this.field.m),
+      conflict: conflictOf(this.field.a, this.field.gram),
+      intensity: norm(this.field.a),
+      valence: this.valence(),
+      recalls: pending?.recalls ?? [],
+      thought: pending?.thought ?? quiet(this.field.d),
+      steeringNorm: norm(blend(this.field)),
       time: this.field.t,
     };
   }
@@ -654,20 +747,26 @@ export class Life {
     if (this.forgotten.length > 12) this.forgotten = this.forgotten.slice(-12);
   }
 
-  private dream(context: Float64Array, dt: number): Thought {
-    const sea = this.sea();
+  private dream(context: Float64Array, dt: number, semantic: Float64Array | null = null): Thought {
+    const sea = this.sea(semantic != null && norm(semantic) > 1e-8);
     if (!sea.length) return quiet(this.field.d);
     const emoVec = latent(this.field, this.field.a);
     const moodVec = latent(this.field, this.field.m);
     let anchor = context;
     if (norm(anchor) < 1e-6) anchor = emoVec;
-    let scored: { v: Float64Array; source: string; gloss: string; id: number | null; s: number }[] = [];
-    if (norm(anchor) < 1e-6) {
+    const semU = semantic && norm(semantic) > 1e-8 ? unit(semantic) : null;
+    let scored: { v: Float64Array; source: string; gloss: string; id: number | null; sem: Float64Array | null; s: number }[] = [];
+    if (norm(anchor) < 1e-6 && !semU) {
       scored = sea.slice(0, CFG.l1).map((c) => ({ ...c, s: 0 }));
     } else {
-      const au = unit(anchor);
+      const au = norm(anchor) > 1e-6 ? unit(anchor) : null;
       scored = sea
-        .map((c) => ({ ...c, s: dot(unit(c.v), au) }))
+        .map((c) => {
+          let s = 0;
+          if (semU && c.sem && c.sem.length === semU.length) s = dot(unit(c.sem), semU);
+          else if (au && c.v.length === au.length) s = dot(unit(c.v), au);
+          return { ...c, s };
+        })
         .sort((a, b) => b.s - a.s)
         .slice(0, CFG.l1);
     }
@@ -731,8 +830,8 @@ export class Life {
     return { vector, source, gloss, salience, surprise, blended };
   }
 
-  private sea(): { v: Float64Array; source: string; gloss: string; id: number | null }[] {
-    const out: { v: Float64Array; source: string; gloss: string; id: number | null }[] = [];
+  private sea(semanticMode = false): { v: Float64Array; source: string; gloss: string; id: number | null; sem: Float64Array | null }[] {
+    const out: { v: Float64Array; source: string; gloss: string; id: number | null; sem: Float64Array | null }[] = [];
     const bias = unit(latent(this.field, this.field.a));
     for (let n = 0; n < CFG.seaNoise; n++) {
       const v = zeros(this.field.d);
@@ -742,20 +841,28 @@ export class Life {
         for (let i = 0; i < u.length; i++) u[i] += CFG.noiseBias * bias[i];
         u = unit(u);
       }
-      out.push({ v: u, source: "noise", gloss: "flicker", id: null });
+      out.push({ v: u, source: "noise", gloss: "flicker", id: null, sem: null });
     }
     const pool = this.traces.filter((t) => strengthAt(t, this.field.t) >= CFG.forget);
     if (pool.length && CFG.seaMemory > 0) {
       const weights = pool.map((t) => {
         let w = Math.max(strengthAt(t, this.field.t), 1e-6) * Math.max(t.confidence, 0.05);
-        if (norm(bias) > 0) w *= Math.exp(CFG.sampleBias * dot(unit(t.key), bias));
+        if (semanticMode && norm(t.emotion) > 1e-6 && norm(this.field.a) > 1e-6) {
+          w *= Math.exp(CFG.sampleBias * dot(unit(t.emotion), unit(this.field.a)));
+        } else if (!semanticMode && norm(bias) > 0 && t.key.length === bias.length) {
+          w *= Math.exp(CFG.sampleBias * dot(unit(t.key), bias));
+        }
         return w;
       });
       const take = Math.min(CFG.seaMemory, pool.length);
       for (const idx of weightedSample(weights, take, this.rng)) {
         const tr = pool[idx];
         const gloss = tr.text.replace(/\s+/g, " ").slice(0, 72);
-        out.push({ v: unit(tr.key), source: "memory", gloss, id: tr.id });
+        if (semanticMode) {
+          out.push({ v: unit(tr.emotionLatent), source: "memory", gloss, id: tr.id, sem: unit(tr.key) });
+        } else {
+          out.push({ v: unit(tr.key), source: "memory", gloss, id: tr.id, sem: null });
+        }
       }
     }
     if (this.sparks.length && CFG.seaSparks > 0) {
@@ -774,6 +881,7 @@ export class Life {
           source: "spark",
           gloss: (this.sparkLabels[ids[local]] || "spark").slice(0, 24),
           id: null,
+          sem: null,
         });
       }
     }
