@@ -5,10 +5,10 @@
     "moduleResolution": "bundler",
     "strict": true,
     "noEmit": true,
-    "lib": ["ES2022", "DOM"],
+    "lib": ["ES2022", "DOM", "WebWorker"],
     "types": ["vite/client"],
     "skipLibCheck": true,
     "useDefineForClassFields": true
   },
-  "include": ["src/main.ts", "src/engine.ts"]
+  "include": ["src/main.ts", "src/engine.ts", "src/steer.ts", "src/probes.ts", "src/voice.ts", "src/host.ts", "src/protocol.ts", "src/llm.worker.ts"]
 }

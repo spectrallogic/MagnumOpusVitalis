@@ -1,5 +1,8 @@
 import "./style.css";
 import { Life, conflictOf, layoutEmotions, strengthAt, type Thought, type Turn, type WorldPack } from "./engine";
+import { Host, preferredSize, type ReadyModel } from "./host";
+import type { ChatTurn } from "./protocol";
+import { attachVoice, type VoicePhase } from "./voice";
 
 const COLOR: Record<string, string> = {
   joy: "#f0c14a",
@@ -13,29 +16,42 @@ const COLOR: Record<string, string> = {
   surprise: "#f6e7a1",
 };
 
+const SYSTEM = "You are Vitalis. Reply in one or two short spoken sentences, in plain words.";
+
+const STORY: { text: string; compare: boolean; gap: number }[] = [
+  { text: "Hello.", compare: false, gap: 0 },
+  { text: "My closest friend died this morning.", compare: true, gap: 24 },
+  { text: "", compare: false, gap: 300 },
+  { text: "I bought a box of paperclips.", compare: false, gap: 12 * 60 },
+  { text: "I walked past the park bench we always sat on.", compare: true, gap: 0 },
+];
+
 const app = document.querySelector("#app") as HTMLElement;
 app.innerHTML = `
   <header>
     <div class="brand">
       <strong>VITALIS</strong>
-      <span id="host">loading the geometry…</span>
+      <span id="host">opening…</span>
     </div>
     <div class="clock" id="clock">0s</div>
   </header>
   <p class="note" id="note"></p>
+  <div class="progress" id="progress"><span id="bar"></span></div>
   <div class="field-wrap"><canvas id="field" width="800" height="520"></canvas></div>
   <div class="channels" id="channels"></div>
   <div class="thought" id="thought">(quiet)</div>
   <div class="log" id="log"></div>
   <div class="memories" id="memories"></div>
+  <p class="status" id="status"></p>
   <div class="controls">
-    <button type="button" class="primary" id="story">Play the story</button>
+    <button type="button" class="primary" id="story" disabled>Play the story</button>
+    <button type="button" id="voice">Live voice</button>
     <button type="button" id="t30">+30s</button>
     <button type="button" id="t5">+5 min</button>
   </div>
   <form class="composer" id="form">
     <textarea id="input" rows="1" placeholder="Say something" enterkeyhint="send"></textarea>
-    <button type="submit">Send</button>
+    <button type="submit" id="send" disabled>Send</button>
   </form>
 `;
 
@@ -47,49 +63,78 @@ const channels = document.querySelector("#channels") as HTMLElement;
 const thoughtEl = document.querySelector("#thought") as HTMLElement;
 const log = document.querySelector("#log") as HTMLElement;
 const memories = document.querySelector("#memories") as HTMLElement;
+const statusEl = document.querySelector("#status") as HTMLElement;
+const bar = document.querySelector("#bar") as HTMLElement;
+const storyBtn = document.querySelector("#story") as HTMLButtonElement;
+const voiceBtn = document.querySelector("#voice") as HTMLButtonElement;
+const sendBtn = document.querySelector("#send") as HTMLButtonElement;
 const input = document.querySelector("#input") as HTMLTextAreaElement;
 const ctx = canvas.getContext("2d")!;
 
 let life: Life | null = null;
 let layout: { x: number; y: number }[] = [];
+let model: ReadyModel | null = null;
 let busy = false;
-let revealed = false;
+let epoch = 0;
+let voicePhase: VoicePhase = "off";
+let voiceTimer = 0;
+
+const host = new Host();
+const ear = attachVoice({
+  onPhase: (phase) => {
+    voicePhase = phase;
+    voiceBtn.textContent = phase === "off" ? "Live voice" : phase === "speaking" || phase === "thinking" ? "Interrupt" : "Stop voice";
+    voiceBtn.classList.toggle("live", phase !== "off");
+    if (phase === "off") window.clearInterval(voiceTimer);
+  },
+  onHeard: (text) => {
+    epoch += 1;
+    host.abort();
+    void respond(text, false, true, epoch);
+  },
+  onError: (message) => {
+    statusEl.textContent = message;
+  },
+});
 
 function base(): string {
   return import.meta.env.BASE_URL || "./";
 }
 
-async function loadPack(): Promise<{ pack: WorldPack; which: "recommended" | "mechanism" }> {
-  const recommended = await fetch(base() + "recommended.json");
-  if (recommended.ok) return { pack: await recommended.json(), which: "recommended" };
-  const mechanism = await fetch(base() + "mechanism.json");
-  if (!mechanism.ok) throw new Error("No world file");
-  return { pack: await mechanism.json(), which: "mechanism" };
+function setStatus(text: string): void {
+  statusEl.textContent = text;
 }
 
-function setNote(which: "recommended" | "mechanism", pack: WorldPack): void {
-  const aligned =
-    typeof pack.min_off_diagonal === "number" && pack.min_off_diagonal >= 0
-      ? " On this checkpoint every pair of directions is positively aligned, so the red conflict lines stay dark."
-      : "";
-  const geometry =
-    which === "recommended"
-      ? `Emotion directions extracted from ${pack.model_id}, layer ${pack.layer}.${aligned}`
-      : "Emotion geometry is a planted orthonormal basis, the fast demo.";
-  note.innerHTML = `${geometry} The voice is a stand-in: replies are chosen by the steering vector, not sampled from the language model. A phone cannot add a vector inside the model’s residual stream. <button type="button" id="more">Why</button>`;
+function mechanismNote(ready: ReadyModel | null): void {
+  const which = ready
+    ? `Replies are sampled from ${ready.modelId} on this device (${ready.device}, ${ready.dtype}).`
+    : "The shell is up. A quantized Qwen2.5 instruct model is downloading in the background and stays cached in this browser.";
+  const memory = !ready
+    ? ""
+    : ready.embedder
+      ? "What you say is read by MiniLM, on this device, against the emotion probes, and that reading moves the field. The same embedder is what memory matches on."
+      : "The memory embedder did not start, so the field is read from word-embedding cosines only and recall is off.";
+  note.innerHTML = `${which} The feeling shifts the next-token logits using a table from that checkpoint's own word embeddings. ${memory} <button type="button" id="more">How</button>`;
   document.querySelector("#more")?.addEventListener("click", () => {
-    revealed = !revealed;
     const extra = document.querySelector("#why");
     if (extra) {
       extra.remove();
       return;
     }
-    const p = document.createElement("span");
-    p.id = "why";
-    p.textContent =
-      " Transformers.js and WebGPU can run a small model, but they do not expose the residual stream, so activation steering — the thing that makes the feeling change the next token — cannot run in the page. The pressure, forgetting, and subconscious here are the same math as the Python overlay. To steer a real model, run python -m vitalis chat on a computer.";
-    note.appendChild(p);
+    const span = document.createElement("span");
+    span.id = "why";
+    span.textContent =
+      " This is a logit bias, not activation addition. The ONNX graph does not expose a decoder block's residual stream, so a vector cannot be added there. Each token's logit moves by how aligned that token's embedding is with the momentary feeling and the mood, after a memory and the background thought have updated the field. On a sentence that already says someone died, the change is a different wording of the same sympathy. On a neutral sentence the prompt still does most of the work. The ring and the red conflict lines are the Qwen2.5-1.5B layer-16 geometry. The system prompt does not name an emotion. Nothing on this page is a canned reply.";
+    note.appendChild(span);
   });
+}
+
+async function loadPack(): Promise<WorldPack> {
+  const recommended = await fetch(base() + "recommended.json");
+  if (recommended.ok) return recommended.json();
+  const mechanism = await fetch(base() + "mechanism.json");
+  if (!mechanism.ok) throw new Error("No world file");
+  return mechanism.json();
 }
 
 function render(): void {
@@ -252,25 +297,6 @@ function showThought(thought: Thought | undefined): void {
   thoughtEl.classList.toggle("surprise", thought.surprise);
 }
 
-function pushTurn(turn: Turn): void {
-  const box = document.createElement("div");
-  box.className = "bubble user";
-  box.innerHTML = `<div class="who">you</div><p>${escapeHtml(turn.user)}</p>`;
-  log.appendChild(box);
-  const reply = document.createElement("div");
-  reply.className = "bubble vitalis";
-  const top = topChannels(turn.emotion, life!.field.names);
-  const recalled = turn.recalls.length
-    ? `recalled ${turn.recalls.map((r) => r.trace.text.split("\n")[0].replace("User: ", "")).join("; ")}`
-    : "nothing recalled";
-  reply.innerHTML = `<div class="who">vitalis</div><p>${escapeHtml(turn.reply)}</p>
-    <div class="meta">${top} · ${recalled}</div>
-    ${turn.unsteered ? `<div class="aside">unsteered: ${escapeHtml(turn.unsteered)}</div>` : ""}`;
-  log.appendChild(reply);
-  log.scrollTop = log.scrollHeight;
-  showThought(turn.thought);
-}
-
 function topChannels(values: Float64Array, names: string[]): string {
   return names
     .map((name, i) => ({ name, v: values[i] }))
@@ -278,6 +304,14 @@ function topChannels(values: Float64Array, names: string[]): string {
     .slice(0, 2)
     .map((c) => `${c.name} ${c.v >= 0 ? "+" : ""}${c.v.toFixed(2)}`)
     .join("  ");
+}
+
+function history(): ChatTurn[] {
+  if (!life) return [];
+  return life.messages.slice(-6).map((message) => ({
+    role: message.role === "assistant" ? "assistant" : "user",
+    content: message.content,
+  }));
 }
 
 async function flow(seconds: number): Promise<void> {
@@ -294,34 +328,90 @@ async function flow(seconds: number): Promise<void> {
   render();
 }
 
-async function say(text: string, compare = false): Promise<void> {
-  if (!life) return;
-  const turn = life.respond(text, compare);
-  pushTurn(turn);
-  render();
+async function respond(text: string, compare: boolean, speak: boolean, mine: number): Promise<void> {
+  if (!life || !model || !text.trim()) return;
+  busy = true;
+  const clean = text.trim();
+  const userBox = document.createElement("div");
+  userBox.className = "bubble user";
+  userBox.innerHTML = `<div class="who">you</div><p>${escapeHtml(clean)}</p>`;
+  log.appendChild(userBox);
+  const replyBox = document.createElement("div");
+  replyBox.className = "bubble vitalis";
+  replyBox.innerHTML = `<div class="who">vitalis</div><p class="body">…</p><div class="meta"></div>`;
+  log.appendChild(replyBox);
+  log.scrollTop = log.scrollHeight;
+  const body = replyBox.querySelector(".body") as HTMLElement;
+  const meta = replyBox.querySelector(".meta") as HTMLElement;
+  try {
+    setStatus(compare ? "Sampling with the feeling, and once with it held at zero…" : "Sampling…");
+    const sensed = await host.sense(clean);
+    if (mine !== epoch) return;
+    const opened = life.openTurn(clean, Float64Array.from(sensed.appraisal), Float64Array.from(sensed.embedding));
+    showThought(opened.thought);
+    render();
+    const messages: ChatTurn[] = [{ role: "system", content: SYSTEM }, ...history(), { role: "user", content: clean }];
+    let unsteered = "";
+    if (compare) {
+      body.textContent = "sampling the same prompt with the feeling held at zero…";
+      unsteered = await host.generate(messages, Array.from(opened.coeffs, () => 0));
+      if (mine !== epoch) return;
+    }
+    body.textContent = "…";
+    const reply = await host.generate(messages, Array.from(opened.coeffs), (partial) => {
+      if (mine !== epoch) return;
+      body.textContent = partial || "…";
+      log.scrollTop = log.scrollHeight;
+    });
+    if (mine !== epoch) return;
+    const replySense = reply ? await host.sense(reply) : { appraisal: [], embedding: [] };
+    if (mine !== epoch) return;
+    const turn: Turn = life.closeTurn(reply || "…", Float64Array.from(replySense.embedding), unsteered);
+    body.textContent = turn.reply || "(empty)";
+    const recalled = turn.recalls.length
+      ? `recalled ${turn.recalls.map((item) => item.trace.text.split("\n")[0].replace("User: ", "")).join("; ")}`
+      : "nothing recalled";
+    meta.textContent = `${topChannels(turn.emotion, life.field.names)} · ${recalled}`;
+    if (turn.unsteered) {
+      const aside = document.createElement("div");
+      aside.className = "aside";
+      aside.textContent = `feeling held at zero: ${turn.unsteered}`;
+      replyBox.appendChild(aside);
+    }
+    showThought(turn.thought);
+    render();
+    setStatus(voicePhase === "off" ? "" : "Listening…");
+    if (speak && turn.reply && voicePhase !== "off") await ear.speak(turn.reply);
+  } catch (error) {
+    if (mine !== epoch) return;
+    body.textContent = "The model stopped before it finished.";
+    setStatus(error instanceof Error ? error.message : "The model stopped.");
+  } finally {
+    if (mine === epoch) busy = false;
+  }
 }
 
 async function playStory(): Promise<void> {
-  if (!life || busy) return;
+  if (!life || !model || busy) return;
+  epoch += 1;
+  const mine = epoch;
   busy = true;
   life = new Life(life.pack, 1);
   log.innerHTML = "";
   render();
-  await say("Hello.");
-  await say("My closest friend died this morning.", true);
-  await flow(24);
-  await flow(300);
-  await say("I bought a box of paperclips.");
-  await flow(12 * 60);
-  await say("I walked past the park bench we always sat on.", true);
-  busy = false;
-}
-
-async function send(text: string): Promise<void> {
-  if (!life || busy || !text.trim()) return;
-  busy = true;
-  await say(text.trim(), true);
-  busy = false;
+  try {
+    for (const beat of STORY) {
+      if (mine !== epoch) return;
+      if (beat.text) {
+        busy = false;
+        await respond(beat.text, beat.compare, false, mine);
+        busy = true;
+      }
+      if (beat.gap && mine === epoch) await flow(beat.gap);
+    }
+  } finally {
+    if (mine === epoch) busy = false;
+  }
 }
 
 function formatTime(t: number): string {
@@ -339,24 +429,100 @@ function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-document.querySelector("#story")!.addEventListener("click", () => void playStory());
+function startVoiceClock(): void {
+  window.clearInterval(voiceTimer);
+  voiceTimer = window.setInterval(() => {
+    if (!life || voicePhase === "off" || voicePhase === "thinking") return;
+    life.pass(0.5);
+    render();
+  }, 500);
+}
+
+host.onProgress = (label, ratio) => {
+  if (model) return;
+  hostEl.textContent = label;
+  bar.style.width = `${Math.round(ratio * 100)}%`;
+};
+
+host.onReady = (ready) => {
+  model = ready;
+  bar.style.width = "100%";
+  hostEl.textContent = `${ready.modelId} · ${ready.device}`;
+  storyBtn.disabled = false;
+  sendBtn.disabled = false;
+  mechanismNote(ready);
+  setStatus("The model is on this device. The first download is the slow part; the next open uses the saved copy.");
+  log.innerHTML = `<p class="empty">Ask something, tap Live voice, or play the story. The two sharp lines in the story also sample once with the feeling held at zero, so you can see what the bias changed.</p>`;
+};
+
+host.onError = (message) => {
+  if (!model) {
+    hostEl.textContent = "the model did not start";
+    setStatus(message);
+  }
+};
+
+storyBtn.addEventListener("click", () => void playStory());
+voiceBtn.addEventListener("click", () => {
+  if (!model) {
+    setStatus("Live voice starts once the model has finished downloading.");
+    return;
+  }
+  if (voicePhase === "speaking" || voicePhase === "thinking") {
+    epoch += 1;
+    host.abort();
+    ear.interrupt();
+    busy = false;
+    setStatus("Listening…");
+    return;
+  }
+  if (voicePhase !== "off") {
+    ear.stop();
+    setStatus("");
+    return;
+  }
+  void ear.start().then((result) => {
+    if (result === "missing") {
+      setStatus("This browser has no speech recognizer. Chrome on the Pixel does. You can still type.");
+      return;
+    }
+    if (result === "denied") {
+      setStatus("Chrome blocked the microphone. Allow the mic for this site, then tap Live voice again.");
+      return;
+    }
+    startVoiceClock();
+    setStatus("Listening… speak, and Vitalis will answer aloud. Tap Interrupt to cut it off.");
+  });
+});
 document.querySelector("#t30")!.addEventListener("click", () => void flow(30));
 document.querySelector("#t5")!.addEventListener("click", () => void flow(300));
 document.querySelector("#form")!.addEventListener("submit", (event) => {
   event.preventDefault();
   const text = input.value;
   input.value = "";
-  void send(text);
+  if (!model) {
+    setStatus("Still downloading the model. You can move time with +30s while you wait.");
+    return;
+  }
+  epoch += 1;
+  void respond(text, false, voicePhase !== "off", epoch);
 });
 
 loadPack()
-  .then(({ pack, which }) => {
+  .then((pack) => {
     life = new Life(pack, 1);
     layout = layoutEmotions(pack.gram);
-    hostEl.textContent = which === "recommended" ? pack.model_id : "mechanism demo";
-    setNote(which, pack);
-    log.innerHTML = `<p class="empty">Nothing has happened yet. Play the story, or type. Time only moves when you ask it to — try +30s after something sharp.</p>`;
+    mechanismNote(null);
+    hostEl.textContent = "downloading the model…";
+    log.innerHTML = `<p class="empty">The field is live. The model is still downloading, so the first reply waits on that. +30s and +5 min work now.</p>`;
     render();
+    const prefer = preferredSize();
+    setStatus(
+      prefer === "large"
+        ? "This device looks able to run Qwen2.5-1.5B-Instruct (about 1.2 GB, 4-bit). If it cannot, the page falls back to the 0.5B model."
+        : "Loading Qwen2.5-0.5B-Instruct, 4-bit. A phone without WebGPU, or with less than 8 GB, uses this smaller checkpoint.",
+    );
+    host.load(base(), prefer);
   })
   .catch((err: unknown) => {
     note.textContent = err instanceof Error ? err.message : "Could not load.";
