@@ -1,0 +1,206 @@
+{
+  "model": "Qwen/Qwen2.5-1.5B-Instruct",
+  "layer": 16,
+  "layers": 28,
+  "hidden": 1536,
+  "residual_rms": 1.4214266460389093,
+  "file": "/workspace/bases/Qwen_Qwen2.5-1.5B-Instruct-L16.npz",
+  "bytes": 128022,
+  "gram": {
+    "joy": {
+      "joy": 1.0,
+      "sadness": -0.161,
+      "anger": -0.39,
+      "fear": -0.313,
+      "calm": 0.179,
+      "curiosity": 0.071,
+      "affection": 0.26,
+      "disgust": -0.407,
+      "surprise": -0.287
+    },
+    "sadness": {
+      "joy": -0.161,
+      "sadness": 1.0,
+      "anger": 0.147,
+      "fear": 0.253,
+      "calm": -0.399,
+      "curiosity": -0.281,
+      "affection": -0.21,
+      "disgust": 0.011,
+      "surprise": -0.189
+    },
+    "anger": {
+      "joy": -0.39,
+      "sadness": 0.147,
+      "anger": 1.0,
+      "fear": 0.124,
+      "calm": -0.234,
+      "curiosity": -0.344,
+      "affection": -0.264,
+      "disgust": 0.108,
+      "surprise": -0.136
+    },
+    "fear": {
+      "joy": -0.313,
+      "sadness": 0.253,
+      "anger": 0.124,
+      "fear": 1.0,
+      "calm": -0.293,
+      "curiosity": -0.355,
+      "affection": -0.392,
+      "disgust": 0.209,
+      "surprise": -0.085
+    },
+    "calm": {
+      "joy": 0.179,
+      "sadness": -0.399,
+      "anger": -0.234,
+      "fear": -0.293,
+      "calm": 1.0,
+      "curiosity": -0.151,
+      "affection": 0.268,
+      "disgust": -0.242,
+      "surprise": -0.219
+    },
+    "curiosity": {
+      "joy": 0.071,
+      "sadness": -0.281,
+      "anger": -0.344,
+      "fear": -0.355,
+      "calm": -0.151,
+      "curiosity": 1.0,
+      "affection": 0.072,
+      "disgust": -0.278,
+      "surprise": 0.161
+    },
+    "affection": {
+      "joy": 0.26,
+      "sadness": -0.21,
+      "anger": -0.264,
+      "fear": -0.392,
+      "calm": 0.268,
+      "curiosity": 0.072,
+      "affection": 1.0,
+      "disgust": -0.381,
+      "surprise": -0.339
+    },
+    "disgust": {
+      "joy": -0.407,
+      "sadness": 0.011,
+      "anger": 0.108,
+      "fear": 0.209,
+      "calm": -0.242,
+      "curiosity": -0.278,
+      "affection": -0.381,
+      "disgust": 1.0,
+      "surprise": 0.012
+    },
+    "surprise": {
+      "joy": -0.287,
+      "sadness": -0.189,
+      "anger": -0.136,
+      "fear": -0.085,
+      "calm": -0.219,
+      "curiosity": 0.161,
+      "affection": -0.339,
+      "disgust": 0.012,
+      "surprise": 1.0
+    }
+  },
+  "most_negative": {
+    "a": "joy",
+    "b": "disgust",
+    "cosine": -0.407
+  },
+  "sentence_cosine_centered": {
+    "hello": {
+      "hello": 1.0,
+      "death": 0.417,
+      "paper": 0.203,
+      "bench": 0.202,
+      "bench2": 0.1
+    },
+    "death": {
+      "hello": 0.417,
+      "death": 1.0,
+      "paper": 0.286,
+      "bench": 0.349,
+      "bench2": 0.219
+    },
+    "paper": {
+      "hello": 0.203,
+      "death": 0.286,
+      "paper": 1.0,
+      "bench": 0.415,
+      "bench2": 0.284
+    },
+    "bench": {
+      "hello": 0.202,
+      "death": 0.349,
+      "paper": 0.415,
+      "bench": 1.0,
+      "bench2": 0.355
+    },
+    "bench2": {
+      "hello": 0.1,
+      "death": 0.219,
+      "paper": 0.284,
+      "bench": 0.355,
+      "bench2": 1.0
+    }
+  },
+  "story": {
+    "death_reply": "I'm sorry to hear about your loss. Losing a loved one can be an",
+    "death_unsteered": "I'm sorry to hear about your loss. Losing a loved one can be very",
+    "death_appraisal_top": {
+      "calm": -0.982,
+      "sadness": 0.976,
+      "fear": 0.402,
+      "anger": 0.392
+    },
+    "paper_recalled": [],
+    "paper_reply": "That's great! Paperclips can be useful for many things around the house",
+    "held_after_long_dwell": [
+      {
+        "id": 1,
+        "sig": 3.18,
+        "strength": 2.96,
+        "text": "User: I just heard that my oldest friend died. I don't know what to do.\nSelf: I'"
+      },
+      {
+        "id": 2,
+        "sig": 1.45,
+        "strength": 0.72,
+        "text": "User: I also picked up some paperclips, nothing important.\nSelf: That's great! P"
+      }
+    ],
+    "forgotten": [],
+    "bench_appraisal_top": {
+      "fear": 0.284,
+      "calm": -0.258,
+      "disgust": 0.222,
+      "surprise": -0.163
+    },
+    "bench_recalled_death": true,
+    "bench_recalls": [],
+    "emotion_before_bench": {
+      "sadness": -0.081,
+      "fear": -0.002,
+      "calm": -0.065
+    },
+    "emotion_after_bench": {
+      "fear": 0.664,
+      "anger": 0.776,
+      "sadness": 0.195,
+      "calm": -0.663,
+      "joy": -0.758
+    },
+    "bench_reply": "It sounds like you're going through some tough emotions right now. If you need",
+    "bench_unsteered": "It sounds like you had a normal day. Sometimes life is busy and mundane,",
+    "min_recall_cosine": 0.3,
+    "emotion_alpha": 10.03,
+    "bench_sentence": "I walked past the bench we used to sit on. Nothing special happened.",
+    "conflict_joy_disgust": 0.218
+  },
+  "note": "Story rerun after lowering the recall floor to 0.30, which sits between death\u00b7bench 0.35 and death\u00b7paperclips 0.29."
+}

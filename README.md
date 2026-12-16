@@ -1,207 +1,461 @@
 # Magnum Opus Vitalis
 
-**A research engine for persistent affect, layered subconscious activity, and recursive imagination around a frozen language model.**
+A latent-space overlay that gives a frozen open-source language model a small, persistent inner state: emotions as pressure in the model's own hidden space, memories that fade unless they mattered, and a subconscious that proposes vectors. Those vectors are added back into the model during generation.
 
 ![Vitalis](images/Vitalis.png)
 
-The ambition is to explore what it would take to give AI a continuing inner life. The engineering hypothesis is concrete: maintain state between interactions, extract emotion-related directions from a model, and let an evolving background process influence its next computation. “Living LoRA” is the project's metaphor for that changing influence; the engine adds activations during inference and does not train a LoRA or change the LLM's weights.
+This is an engineering system. It does not feel, and it is not a demonstration of sentience, consciousness, or human emotion. A direction in a residual stream is a useful handle on a model's computations. It is not a feeling. The aim is narrower and testable: keep state between turns, read it out of the host model's geometry, and let that state change the next forward pass by activation steering rather than by a label in the prompt.
 
-This repository implements functional mechanisms. It does not demonstrate biological life, subjective feeling, consciousness, or human-equivalent cognition. Those questions remain open; a convincing demonstration needs more than an expressive face or emotional language.
+## The idea
 
-## The two core ideas
+Alan Hourmand's request was to overlay any open-source causal language model — Llama, Qwen, Mistral, Gemma, and the smaller instruct models you can actually run — and use that model's own hidden states as the ground of an inner life.
 
-1. **Affect as latent geometry.** Contrastive examples identify candidate emotion directions at a particular transformer block. Persistent affect and modulation channels combine those directions into an evolving intervention. A vector is a first-order approximation to a representation, not a complete theory of human emotion or chemistry. Each direction must earn its interpretation through held-out behavioral experiments.
-2. **A layered subconscious.** A sea of noise, memory, and token proposals produces peaks of relevance. Background model rollouts explore possible continuations, recursively condition children on their parents, and weigh their paths. Selected hypotheses return to the fast upper layer and influence subsequent generation.
+Four mechanisms:
 
-There is relevant empirical precedent: Anthropic reports emotion-related representations with causal behavioral effects in Claude Sonnet 4.5, while explicitly leaving subjective experience unresolved. This does not validate this repository's vectors or establish the same result in every LLM. [Anthropic's research](https://www.anthropic.com/research/emotion-concepts-function).
+1. **Emotion is a vector, and it moves like pressure.** Directions are extracted from the host. A pressure field in that same space integrates forces from events, memories, and background thoughts. Momentary emotion tracks the pressure with its own onset and drop-off. Mood is a slower reading of the momentary state. The blend steers generation.
+2. **Emotion changes memory.** How strongly something is stored depends on the magnitude and valence of the feeling at encoding. Recall is easier for traces that match the current feeling, and recalling a trace pushes some of that old feeling back into the pressure field.
+3. **Forgetting is a curve, not a delete flag.** Strength decays exponentially. The time constant grows with a significance score made of emotional magnitude, novelty, relevance, and rehearsal. Trivial traces fall through a floor. Significant ones stay.
+4. **A subconscious runs in the background.** It mixes noise, memories, and token sparks from the host embedding table, keeps what resonates with the moment, sometimes promotes a weak candidate on purpose, and emits one thought vector. That vector joins the steering signal. Imagined blends of two memories are stored and labeled as imagined.
 
-The extraction/intervention approach is also related to [Contrastive Activation Addition](https://aclanthology.org/2024.acl-long.828/) and [Activation Addition](https://arxiv.org/abs/2308.10248). Vitalis's research question concerns what persistent feedback and background imagination add beyond static steering.
+The overlay has no trained weights. For a hidden size of 4096 and nine emotions it is one direction matrix, a valence axis, and a neutral baseline: about 360 KB. It loads in milliseconds once the basis has been extracted. Extracting the basis is one batched pass over a few dozen prompts, cached per model and layer.
 
-## How it works
+## Architecture
 
-```text
-noise + memory + token proposals
-            |
-     associative peaks <---- current state / affect
-            |                         |
-     fast relational filter           |
-            |                         |
-            +---> bounded future tree |
-            |     parent -> children  |
-            |     weigh entire paths  |
-            |              |          |
-            +<-- scored hypotheses    |
-            |                         |
-     upper-layer selection            |
-            |                         |
-         LatentBus -------------------+
-            |
-     transformer block output -> next-token distribution
-            ^
-     speech feedback / new percepts
+```
+                         host causal LM
+                    (weights are never updated)
+                              │
+            encode(text)      │      generate(messages, δ)
+                 │            │            ▲
+                 ▼            │            │  add δ at one block
+          hidden state h      │            │
+                 │            │            │
+                 ▼            │     ┌──────┴──────────────────────────┐
+        appraise: project     │     │ δ = α_e · emotion               │
+        (h − baseline) onto   │     │   + α_s · thought               │
+        the emotion basis     │     │   + α_m · recalled memories     │
+                 │            │     └──────▲──────────────────────────┘
+                 ▼            │            │
+        force F in R^d        │            │
+                 │            │            │
+                 ▼            │            │
+     ┌──── pressure field P(t) ────────────┤
+     │  dissipates, so a kick fades        │
+     │  momentary a(t): onset, then drop   │
+     │  mood m(t): slow leak of a          │
+     └──────────┬──────────────────────────┘
+                │  ||a||, valence at encoding
+                ▼
+     ┌──── memory traces ──────────────────┐
+     │  w(t) = w0 · exp(−age / τ(sig))     │
+     │  recall re-applies the old feeling  │
+     └──────────┬──────────────────────────┘
+                │  samples, with noise and token sparks
+                ▼
+     ┌──── subconscious ───────────────────┐
+     │  L0 sea → L1 resonate → L2 reweight │
+     │  surprise charge → L3 one thought   │
+     └─────────────────────────────────────┘
 ```
 
-The fast path runs on the flow clock (default 50 ms) and makes no LLM calls. The slower imagination worker uses the same model when it can acquire the model lock. Its results remain available to fast ticks for a short, bounded time. While generation owns the model, new LLM imagination waits; cached hypotheses and substrate dynamics can continue evolving. This is concurrent state evolution, not simultaneous model generation and model imagination on one locked instance.
+Engine time moves when you call `elapse` or `dwell`, and, in the chat loop, by the wall clock between messages. There is no hidden thread competing with the model lock. A simulated hour is a loop over a handful of vectors.
 
-The search has independent limits for event depth, branching, beam width, attempted nodes, total tokens, and elapsed time. `max_depth=1` provides a shallow-search ablation. Elapsed-time limits are cooperative: an in-flight forward can overrun the deadline and delay a waiting user turn.
+## Emotion as pressure
 
-The winner and plausible alternatives influence the substrate; they remain tagged `imagined`. The existing forecast ledger measures a **latent-similarity proxy**, resolved when fresh perception arrives. Its token-chain confidence is not an event probability, and its affect score is not a measure of truth, ethics, or welfare.
+Let the host hidden size be `d`. The basis is a set of unit directions `e_i` in `R^d`, one per named channel, plus an optional valence direction. They are normalized and **not** orthogonalized. The Gram matrix `G_ij = ⟨e_i, e_j⟩` is the host's geometry: which of these probes the model itself treats as aligned or opposed.
 
-## Quick start
+Each direction is a difference of means at one transformer block:
 
-Install Python 3.10+ and run these commands from the downloaded repository:
-
-```bash
-python -m pip install -r requirements.txt
-python run.py
+```
+e_i  =  normalize( mean(h | emotion i) − mean(h | the other emotions) )
+valence = normalize( mean(h | pleasant) − mean(h | unpleasant) )
 ```
 
-Choose a cached model from the numbered list, or enter the path to a local
-**Transformers checkpoint folder**. The launcher checks that the model supports
-activation steering, prepares its profile, and opens the dashboard. The first
-start calibrates the controller; subsequent starts reuse the saved profile.
-It loads one copy of the model and does not train or modify its weights.
+One versus the rest, not emotion-minus-neutral, and not emotion-minus-its-opposite. Joy is not defined as the negation of sadness. On Qwen2.5-1.5B a neutral contrast pointed every emotion the same way at every layer that was probed (the smallest cosine was still about +0.22): the big difference was "affective wording versus a flat sentence," and all nine classes share it. Subtracting the other emotions removes that shared axis. Whatever opposition is left is the model's. The neutral mean is still the centering baseline, so an ordinary sentence is not emotional merely for being a sentence. The scale stored with each direction is the size of the one-versus-rest difference, so a class mean projects near 1 on its own direction.
 
-You can also select the model directly:
+### The field
 
-```bash
-python run.py --model "/path/to/local/model"
-python run.py --model Qwen/Qwen2.5-3B-Instruct
+`P(t)` lives in the same `R^d` as `h`. Events, recalled memories, and subconscious thoughts are forces. Between forces, pressure dissipates:
+
+```
+dP/dt = −γ P + F(t)
+γ = ln(2) / half_life          (default half-life 6 seconds)
 ```
 
-Loading is **offline by default**. Hub IDs use weights already in your Hugging
-Face cache. To explicitly download a small mechanism-test model:
+The load is the least-squares coordinate of `P` on the basis, `u = G⁺ E P`. On an orthonormal basis that is the dot product `⟨P, e_i⟩`. When directions overlap, a shared component is split across them. Raw dots would hand that component to every channel, and a basis whose probes all point the same way — which is what a small model often produces — would saturate the whole catalog at once. The momentary intensity does not copy the load. It tracks a saturating reading of it, quickly on the way up and on its own clock on the way down:
 
-```bash
-python run.py --model gpt2 --download
+```
+s_i = tanh(β u_i)
+
+da_i/dt = (s_i − a_i) / τ_i  +  (W · max(a, 0))_i
+
+τ_i = onset_i    if s_i > a_i
+      decay_i    otherwise
 ```
 
-For a terminal-only startup test that generates a short reply and exits:
+`W` is lateral inhibition from the Gram matrix. Only a positive activation inhibits its opponents. A negative coordinate means "pressure against this direction"; it does not excite the others.
 
-```bash
-python run.py --model gpt2 --check
+```
+W_ij = −κ · max(0, −G_ij)    for i ≠ j, and 0 on the diagonal
 ```
 
-Useful options: `--list-models`, `--device cpu`, `--port 5001`, `--no-browser`,
-`--rebuild-profile`, and `--resume`. Run `python run.py --help` for details.
-Both `python compare_server.py` and the new launcher use the same setup flow.
-The old `--profile` flag is accepted; profile reuse is now automatic.
+Conflict is the same geometry, as a scalar you can print:
 
-### Which local models work?
+```
+conflict = Σ_{i<j} max(0, −G_ij) · max(0, a_i) · max(0, a_j)
+```
 
-| Model setup | Current support |
+Perfect opposites (`G = −1`) cannot both have a positive load, so they do not pretend to be a conflict. An angle near 120° (cosine −0.5) can, and the lab in the demo shows both.
+
+Mood is a slow leaky reading of the momentary state:
+
+```
+dm/dt = (a − m) / τ_mood          (default 75 seconds)
+```
+
+What steers the model is a convex blend, so a spike is mostly momentary and whatever remains after the spike is mood:
+
+```
+c = (1 − ω) a + ω m
+v = Σ_i c_i e_i
+```
+
+Default `ω` is 0.35. Onset and decay are per channel and are **engineering choices**, not measurements: fear and surprise are fast, sadness and affection and calm are slow. They live in `vitalis/channels.py` and can be replaced. `vitalis.timescale.estimate_decay_tau` will read an AR(1) time constant back out of a series the field has actually produced (`τ = −dt / log ρ`). It returns nothing if the series is too short or too flat.
+
+Anything in `P` orthogonal to every named direction is reported as unnamed pressure. The catalog does not cover the space.
+
+### From a sentence to a force
+
+The host encodes the user turn at the same block the basis was extracted from. The last non-padding token is the state. Steering is off during that read.
+
+```
+z = clip( E (h − baseline) / scale , −4, 4 )
+F = appraisal_gain · (z @ E)
+```
+
+`z_i ≈ 1` means "about as aligned with channel i as the prompts that defined it." Content orthogonal to the basis does not push the field. It still becomes the memory key and the subconscious's context, so topic and feeling are not the same vector.
+
+## Memory
+
+A trace stores a key in the baseline-centered hidden space (the neutral mean from extraction subtracted, then normalized), the emotion coordinate at encoding, the latent feeling `a @ E`, and a scalar significance. Centering matters: on a 135M model the raw last-token states of unrelated sentences have cosine around 0.8, so recall would fire on everything. After subtracting the neutral baseline those cosines fall into a range where a threshold can mean something.
+
+```
+arousal    = ||a||
+novelty    = 1 − max_j cos(key, key_j)     (1 if the store is empty)
+relevance  = max(0, cos(key, previous context))
+valence    = ⟨a @ E, e_valence⟩            or a · prior, if no valence axis was extracted
+
+sig = w_a·arousal + w_n·novelty + w_v·|valence| + w_r·relevance + w_h·rehearsals
+```
+
+Both strong pleasant and strong unpleasant events last. The sign of valence is kept for recall; the curve uses the absolute value. That is the arousal effect, with a smaller valence term beside it, not a claim about human memory research beyond the shape of the curve.
+
+Stability and strength:
+
+```
+τ(sig) = min(τ_max, τ_min · exp(λ · sig))
+w0     = 1 + strength_gain · sig
+w(t)   = w0 · exp(−(t − t_ref) / τ)
+```
+
+Defaults put a flat, novel remark on a time constant of a couple of minutes and a strongly felt one on tens of minutes, capped at six hours. Those constants are session-scale on purpose. They are not a model of a human lifetime.
+
+Recall rank is
+
+```
+score = cos(query, key) · w(t) · max(0.05, 1 + μ · cos(a_now, a_then))
+```
+
+Near-zero emotion vectors do not match or oppose anything. A hit above the cosine floor re-applies the stored feeling as a force, scaled by current strength, and restarts that trace's curve from where it still was (rehearsal). Traces under a fade line are marked faded and rank weakly. Under a lower floor they are dropped. The text is kept on a short forgotten list so the demo can show the loss.
+
+A near-duplicate key rehearses the existing trace instead of storing a second copy.
+
+## Subconscious
+
+This is the previous engine's four-layer stack, with the thread and the neuromodulator names removed.
+
+| Layer | What it does |
 |---|---|
-| Transformers checkpoint folder with config, tokenizer and standard weights | Supported when its transformer blocks pass the startup check |
-| Cached Hugging Face causal LM | Discovered automatically; selected snapshots are loaded from disk |
-| GPT-2, Llama/Qwen/Mistral, GPT-NeoX/Pythia, OPT block layouts | Adapters included; startup verifies the actual loaded model |
-| Ollama or LM Studio chat endpoint, GGUF/GGML file | Requires a different engine adapter; text APIs cannot expose the needed activations |
-| Pre-quantized Transformers checkpoint | Requires separate hook/device verification; the launcher currently asks for standard weights |
+| L0 sea | Gaussian noise, memory traces weighted by strength and emotion alignment, and a sample of the host's input embeddings (token sparks). |
+| L1 associative | Keep the candidates whose direction agrees with the current hidden state. |
+| L2 relational | Re-score by emotion and by what has been changing (the velocity of the emotion vector, or mood if nothing is moving). A charge accumulates and, when it reaches 1, a low-resonance candidate is promoted. The charge then has to rebuild. That rate, and its jitter, are the randomness variables. |
+| L3 emergent | If the top two scores are close, blend their vectors. Otherwise emit the winner. |
 
-“Local” does not guarantee compatibility: Vitalis reads and changes internal
-transformer activations. A model with an unfamiliar layout gets an explanation
-before calibration. Custom model code is disabled unless you pass
-`--trust-remote-code`. Models, profiles, and memory remain specific to their
-own representations.
+The thought is a unit vector, a salience in `[0, 1]`, a gloss, and a surprise flag. The gloss is memory text or a token string, not inner speech. The vector is added, faintly, to the pressure field and, more directly, to the residual stream.
 
-The launcher selects CUDA, MPS, or CPU according to your PyTorch installation.
-If the model exceeds CUDA memory during loading, it falls back to a complete
-CPU model. Allow additional memory for generation, the vocabulary copy, and
-the engine's background work; loading successfully is not a peak-memory guarantee.
-CPU inference on large models can be slow. A smaller model is the quickest
-mechanism check. Dependencies are restricted to the Transformers 4.x API;
-the startup suite has been exercised with PyTorch 2.6 and Transformers 4.57.6.
+When the blend's parents are both memories, the midpoint is stored as an **imagined** trace with confidence below 1, and only up to a fraction of the pool. The store can tell it from a lived trace. The old design mixed false memories into the same pool so the stack could not. This one labels them.
 
-### Python integration
+## Steering
+
+During `generate`, a forward hook adds one vector to the output of a single block, broadcast across batch and time:
+
+```
+δ = α_e · tanh(||v||) · v/||v||
+  + α_s · salience · thought
+  + α_m · tanh(mass) · (weighted recalled keys)
+```
+
+`α_e`, `α_s`, `α_m` are activation-addition coefficients on unit vectors. The defaults inside `VitalisConfig` are 3, 1, and 1.5, which match the planted demo basis because that basis records a residual RMS of `1/sqrt(d)`. A real model's residual is much larger, and a coefficient of 3 is then a couple of percent of one coordinate: nothing you can read. `demo --model` and `chat` therefore pick the emotion coefficient whose full-intensity per-coordinate RMS is 0.18 of the residual measured at extraction, and keep the thought and memory coefficients in the same 3 : 1 : 1.5 ratio. `--emotion-alpha` replaces that emotion coefficient. The fraction is `α / (residual_rms · sqrt(d))`. Above 1, the text usually falls apart.
+
+The hook site is the block output, the same boundary the basis was read from. Hugging Face's `hidden_states[0]` is the embedding, and the last entry can include a final norm; a hook does not have that ambiguity.
+
+The prompt is the conversation. Emotion words are not written into it.
+
+Supported block layouts, detected automatically: GPT-2 / Bloom (`transformer.h`), Llama / Mistral / Qwen / Gemma / Phi (`model.layers`), GPT-NeoX / Pythia (`gpt_neox.layers`), OPT (`model.decoder.layers`). Anything else should implement the small host interface below rather than depend on the heuristic.
+
+## Install
+
+Python 3.10+. The core (pressure, memory, subconscious, the mechanism demo, the math tests) needs NumPy. Talking to a real model also needs PyTorch and Transformers.
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install -e ".[host,dev]"
+pytest
+python -m vitalis demo
+```
+
+`pytest` does not download a model. The hook tests build a tiny random GPT-2 from a config.
+
+## Run
+
+Mechanism demo, no download. The host places text in a planted latent space, which stands in for "the model's hidden state already carries affect and topic." Replies are chosen by cosine with `topic + δ` from a fixed set, so you can see the overlay move the spoken line. It is a measuring instrument, not a language model.
+
+```bash
+python -m vitalis demo
+```
+
+A real causal LM. The first run extracts a basis and caches it under `~/.cache/vitalis` (override with `VITALIS_CACHE`). The next run only reads that file.
+
+The recommended host is **Qwen2.5-1.5B-Instruct**. A basis for it ships in `bases/`, at layer 16, and is used automatically. SmolLM2-135M-Instruct remains the fast check when you want a download that fits in a minute; its probes do not separate, which is why it is not the default.
+
+```bash
+python -m vitalis demo --model Qwen/Qwen2.5-1.5B-Instruct
+python -m vitalis chat --model Qwen/Qwen2.5-1.5B-Instruct
+python -m vitalis extract --model HuggingFaceTB/SmolLM2-135M-Instruct
+```
+
+Chat commands: `/state`, `/dwell 30`, `/save path.npz`, `/quit`. Waiting between messages decays the field, because the chat loop follows the wall clock. `/dwell` advances engine time without a user turn, so the subconscious keeps sampling.
+
+In Python, against a host you already loaded:
 
 ```python
-from magnum_opus_v2 import V2Engine, load_model, load_profile
+from vitalis import Vitalis, VitalisConfig
+from vitalis.extract import load_or_extract
+from vitalis.hosts.transformers_host import load_transformers_host
 
-model, tokenizer, device = load_model("gpt2")
-engine = V2Engine.from_profile(model, tokenizer, load_profile("gpt2"), device=device)
-engine.start()
-try:
-    print(engine.converse("Hello. What are you thinking about?"))
-    print(engine.snapshot()["speculative"])
-finally:
-    engine.stop()
+host = load_transformers_host("HuggingFaceTB/SmolLM2-135M-Instruct", device="cpu")
+basis, path = load_or_extract(host, host.layer)
+engine = Vitalis(host, basis, VitalisConfig(emotion_alpha=2.5))
+print(engine.respond("Hello.").reply)
+engine.dwell(30)          # feelings decay, background thoughts run
+engine.save_state("life.npz")
 ```
 
-For this Python example, first create a profile with
-`python -m magnum_opus_v2.profile create gpt2`. The launcher handles that step
-automatically. GPT-2 is useful for inexpensive mechanism checks; conversational
-quality depends on the underlying model. Latent profiles and memories cannot
-be transferred between models merely because their dimensions match.
+State files are not portable across bases. A basis belongs to one model and one layer.
 
-See [integration instructions](docs/INTEGRATION.md). The engine can retain state across turns and supports explicit save/resume through its persistence module.
+### What the mechanism demo prints
 
-The runtime also exposes a model-independent cognitive ledger for explicit,
-source-attributed facts and goals. Use `engine.commit_fact(...)` and
-`engine.commit_goal(...)`; use `converse(..., required_fact=...)` only for a
-validated exact recall contract. Latent affect and steering vectors remain
-model-specific. To study where an intervention has causal influence, run the
-residual-relative layer diagnostic in
-[`experiments/latent_layer_sweep.py`](experiments/latent_layer_sweep.py) before
-choosing a hook placement for a held-out behavioral pilot. See the
-[engine/runtime boundary](docs/ENGINE_ARCHITECTURE.md).
+These numbers are from `python -m vitalis demo` in this build.
 
-### Activation-boundary migration
+Pressure, before any dialogue. Same kick on fear and on sadness:
 
-New profiles use `activation_site="block_output"` and version 2. Extraction, baseline measurement, perception, and intervention now use the same zero-based block output, including at the final block. Earlier extraction used a different boundary through Hugging Face's `hidden_states` indexing. New steering defaults to the profiled block alone; neighboring blocks require separately justified calibration.
+```
+t=0.4s   fear +0.73   sadness +0.14     fear onset is faster
+t=2.0s   fear +0.93   sadness +0.51
+t=24s    fear +0.31   sadness +0.62     sadness outlasts fear
+joy at 1s   momentary +0.68   mood +0.01
+|P| after one half-life (6s)   1.000 → 0.500
+120° co-activation   joy +0.72  sadness +0.23  conflict 0.082
+180° opposition      joy +0.52  sadness −0.20  conflict 0.000
+```
 
-The launcher automatically recalibrates outdated profiles and archives previous
-calibration files under `profiles/.archive/`. It also refreshes calibration when
-the recorded model revision/configuration or local checkpoint file metadata
-changes. This fingerprint uses file sizes and modification times, not a full
-content hash; use `--rebuild-profile` if you replaced weights while preserving
-that metadata. Explicit `--profile-path` selections are validated and never
-silently replaced. Existing latent memories cannot be converted by relabeling
-them: start fresh state after recalibration. `--resume` refuses a run that just
-rebuilt its profile, preserving the prior checkpoint. Tests use temporary profiles.
-New runtime checkpoints also record the exact calibration signature. A later
-launch cannot resume state from an older or different calibration by accident;
-checkpoints without that signature require a fresh start.
+Then a conversation. The death sentence is appraised as sadness, fear, and affection. The unsteered line only has the topic. The steered line follows the fast channel, which has already risen further than sadness. Mood is still near zero: it has not had time.
 
-## Experiments and evidence
+```
+you › My closest friend died this morning.
+appraisal  sadness +2.20, fear +1.70, affection +0.55
+emotion    fear +0.98   sadness +0.63   affection +0.50
+mood       fear +0.03   sadness +0.01
+unsteered  You were talking about your friend.
+vitalis ›  That's a shock. I'm a little afraid with you.
+```
 
-Run the offline mechanism tests (PyTorch, Transformers, and pytest required):
+Twenty-four seconds of engine time later, fear has fallen (0.98 → 0.42) and sadness has not (0.63 → 0.79, still finishing its slow onset). Mood sadness is +0.24, behind the momentary state. Background thoughts keep returning to that memory; a few are marked surprise.
+
+Five minutes later the spike has mostly settled. "I bought a box of paperclips" is appraised as calm +0.06 and answered with the paperclip line. Twelve minutes after that, the store is:
+
+```
+held       #2  strength 1.81   "My closest friend died this morning."
+forgotten  "Hello."
+           "I bought a box of paperclips."
+```
+
+The bench sentence is not a sadness prompt. The host's appraisal of it is calm +0.10. The death trace is the recall, the old fear and sadness are pushed back into the field, and the steered line changes again. The unsteered line is still just the topic.
+
+```
+you › I walked past the park bench we always sat on.
+appraisal  calm +0.10
+recalled   #2  the death, strength 1.80
+emotion    fear +0.90   sadness +0.47    (both were ~0.1 before the recall)
+unsteered  You were talking about your friend.
+vitalis ›  That's a shock. I'm a little afraid with you.
+```
+
+On a real model the spoken line is sampled text, not a fixed reply. Pass `--model`. The same script prints a steered completion next to a greedy completion with `δ = 0`.
+
+### A 135M model, in one run
+
+`HuggingFaceTB/SmolLM2-135M-Instruct`, layer 18 of 30, hidden size 576, CPU. The basis file is 49,614 bytes and reloaded in 1.8 ms. Extraction had already been cached.
+
+The nine probes are all positively aligned. Joy and sadness have cosine 0.71, sadness and fear 0.82, joy and affection 0.81. Nothing in this basis is opposed, so conflict stays at 0. A strong sentence lifts several channels together. That is the model's geometry, printed at extraction, not a circumplex the overlay imposed. Least-squares loads keep a mild sentence from pinning every channel to the ceiling: "Hello. How are you?" comes out affection +0.79, calm +0.71, joy +0.63 in the appraisal, and after 2.6 seconds the momentary state is curiosity +0.69, joy +0.67, affection +0.61, with mood still near zero.
+
+The death sentence changes the greedy reply. No emotion word was added to the prompt.
+
+```
+unsteered  Oh no, that's so sad. Losing a friend can be a really tough experience.
+steered    I'm so sorry to hear about your friend's loss.
+```
+
+The coefficient that produced that was 33.4, which is 0.18 of this model's residual RMS. The default planted coefficient of 3 would have been about 2% of one coordinate here, and would not have moved the text.
+
+Three minutes of engine time later the spike has fallen back (intensity 0.17 on the next, affectively flat sentence). Eight minutes after the paperclips line, the store is:
+
+```
+held       the death, significance 5.29, strength 5.32
+held       the greeting, significance 3.40, strength 4.38
+forgotten  the paperclips
+```
+
+The bench sentence did not clear the recall threshold on this model. SmolLM2-135M is the fast check, not the host to trust for geometry.
+
+### Qwen2.5-1.5B-Instruct, the recommended host
+
+Layer 16 of 28, hidden size 1536, CPU, float32. The shipped file is `bases/Qwen_Qwen2.5-1.5B-Instruct-L16.npz` (128,022 bytes). `demo` and `chat` use layer 16 for this model instead of the generic 62% default, because a sweep of every block showed the useful separation here. A neutral contrast, at every layer tried, kept a minimum cosine of about +0.22: all nine directions shared an "emotional versus flat" axis. One-versus-rest is what the extractor uses now.
+
+Cosine at layer 16, one-versus-rest (rows abbreviated to the pairs that matter):
+
+```
+joy–disgust      −0.41     joy–anger        −0.39
+sadness–calm     −0.40     fear–affection   −0.39
+joy–fear         −0.31     sadness–curiosity −0.28
+calm–surprise    −0.22
+```
+
+Pushing joy and disgust together, the two most opposed directions, produces conflict 0.22. A 180° pair still cannot: nothing in this basis is a perfect opposite, and conflict only counts two channels that are both positive.
+
+The death sentence is read as sadness +0.98, calm −0.98, fear +0.40, anger +0.39. Calm falling while sadness rises is the negative cosine, not a second label. Eight minutes later that trace is still strength 2.96 (significance 3.18). The paperclip trace is weaker (significance 1.45, strength 0.72) and has not yet fallen through the floor; on this model the reply was cheerful, so the encoding was not trivial. The mechanism demo, where paperclips are planted as nearly unemotional, is where the drop below the floor is obvious inside twelve minutes.
+
+Centered hidden-state cosine, death versus the others: paperclips 0.29, "the bench we used to sit on" 0.35, "the park bench" 0.22. The recall floor is 0.30, so the bench we sat on is retrieved and the paperclips are not. After the feeling had gone back to rest (sadness −0.08, fear ~0), that recall moved the state to fear +0.66, anger +0.78, sadness +0.20, calm −0.66, and the greedy reply changed:
+
+```
+unsteered  It sounds like you had a normal day. Sometimes life is busy and mundane,
+steered    It sounds like you're going through some tough emotions right now.
+```
+
+The prompt was the same. The difference is the vector added at layer 16. The death sentence itself, where the words already say someone died, only nudged an already-sympathetic reply ("can be an" versus "can be very"). The bench is the turn where the overlay, not the prompt, is doing the work.
+
+## On a phone
+
+Alan’s browser games live at `https://spectrallogic.github.io/…`. Vitalis has the same kind of page:
+
+**https://spectrallogic.github.io/MagnumOpusVitalis/**
+
+It is a single static site. Nothing is installed. The pressure field, the bars, the fading memories, and the subconscious line are the overlay math, compiled to a few kilobytes of JavaScript. The field draws each emotion from the Gram matrix (opposed pairs are red lines; they brighten when both are felt) and a mood halo behind the momentary glow.
+
+The voice is labeled as a stand-in. Replies are the fixed lines scored by cosine with topic plus the steering vector, the same mouth as `python -m vitalis demo`. A page cannot do what the Python hook does. transformers.js and WebGPU can run a small network, and they do not hand you the residual stream of a decoder block, so activation addition cannot be applied token by token in the browser. Shipping a 1.5B model into a Pixel would also miss the point of “fast to load.” The geometry file for the recommended host is a few hundred kilobytes; the page uses those directions. The sentence-to-vector map is planted, so the bench story is visible on a phone even when a model’s raw hidden states would not have retrieved it. That tradeoff is written on the page.
+
+One-time setting, after this branch is merged: on the GitHub repo, **Settings → Pages → Build and deployment → Source: GitHub Actions**. The workflow `.github/workflows/pages.yml` publishes `site/` on every push to `master`. Until that source is selected, the URL 404s. No other secret or token is required.
 
 ```bash
-python -m pytest tests_engine/test_research_contracts.py -q
-python -m pytest tests_engine -q
-python -m pytest primordium/tests -q
+cd site
+npm install
+npm test
+npm run dev
 ```
 
-The full engine suite includes tests using local GPT-2 weights. Set `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1` to prevent downloads; model-dependent tests skip if weights are unavailable.
+## Plug in a host
 
-A paired intervention pilot compares no steering, positive steering, negative steering, and several random directions of equal norm. It scores fixed target/contrast continuations, rather than judging steering by the same latent vector being injected:
+Any object with this surface works. `encode` returns one vector, width `hidden_size`, steering off. `generate` appends new text only. `spark_table` is optional; without it the sea has noise and memories and no token sparks. `encode_many` is optional and only used by extraction.
+
+```python
+class MyHost:
+    model_id = "my-model"
+    hidden_size = 2048
+    num_layers = 24
+
+    def encode(self, text: str):
+        ...  # np.ndarray, shape (hidden_size,)
+
+    def generate(self, messages: list[dict], steer, max_new_tokens: int) -> str:
+        ...  # add `steer` at your chosen block while decoding, or ignore it
+
+    def spark_table(self, n: int = 512, seed: int = 0):
+        return None
+```
+
+`TransformersHost` is the built-in adapter. A new decoder family is a new entry in the block-path list in `vitalis/steering.py`, or a host that never calls that list. Extraction is `vitalis.extract.extract_basis(host)`. Cache keys include the model id, the layer, and a hash of the prompt catalog, so editing a prompt does not silently reuse an old file.
+
+To point the basis at a different depth:
 
 ```bash
-python -m magnum_opus_v2.evaluate --model gpt2 --cases experiments/calm_pilot.jsonl --vector calm --output results/intervention.json
+python -m vitalis extract --model <id> --layer 18 --rebuild-basis
 ```
 
-Reports contain per-case effects, descriptive bootstrap intervals, control seeds, dataset/vector hashes, software versions, and model revision metadata. The included eight cases are an authored pilot, not a validated psychological instrument; they confound calmness with deliberation and politeness. Do not tune on them and then call them a held-out test.
+For a host that does not already have a shipped basis, the default layer is about 62% of the way through the stack. Qwen2.5-1.5B-Instruct is the exception: its shipped basis is layer 16, and the launcher selects that layer for this model id. If a direction comes out near zero, the extractor refuses it rather than storing noise.
 
-[The recorded GPT-2 pilot](experiments/results/gpt2_calm_pilot.json) and [research plan](docs/RESEARCH.md) describe the current evidence and the experiments needed before stronger claims. `benchmark.py` and the A/B interface remain exploratory diagnostics, not proof that the full architecture outperforms matched controls.
-
-## Interactive demonstrations
+## Tests
 
 ```bash
-python run.py
-# Research dashboard: http://127.0.0.1:5000/
-# Voxel face and browser voice: http://127.0.0.1:5000/face
-# Legacy face: http://127.0.0.1:5000/face2d
+pytest
 ```
 
-The launcher asks which local model to use; `--model gpt2` selects the smaller
-smoke-test model. The dashboard exposes affect, modulation, memory, intrusive
-candidates, and speculative futures. Browser voice and decorative face motion
-are presentation features, not evidence of experience. Snapshot data includes
-recursive search depth, parent/child records, budgets, and score semantics;
-the existing visual future cards show only terminal alternatives.
+The math tests check the closed forms, not loose ranges: pressure is exactly half after one half-life, onset and drop-off match `1 − exp(−t/τ)` and `exp(−t/τ)` while the drive is held still, mood tracks a constant feeling with its own `τ`, a 120° pair conflicts and a 180° pair does not, emotional traces outlast flat ones by the Ebbinghaus formula, rehearsal beats an unrehearsed twin, mood-congruent recall breaks a tie, the surprise charge opens and must rebuild, and a sad planted sentence produces a steering vector with a positive sadness component. The hook test builds a 4-block random GPT-2 in memory and checks that the block output moves by exactly `δ`. Nothing is downloaded.
 
-## Two research tracks
+## What was kept from the previous engine
 
-- **`magnum_opus_v2/`**: the main engine-over-LLM architecture described here. This is the path for testing the two core ideas with pretrained language models.
-- **[Primordium](primordium/README.md)**: a separate experimental learner with perception, online learning, memory, and growth. It shares substrate components but does not establish the LLM-engine thesis. Its tests and claims must be evaluated separately.
+The previous tree had two systems, `magnum_opus_v2` and `primordium`. This repository replaces both. A few pieces were carrying the idea and were rewritten into the overlay rather than abandoned:
 
-[PAPER.md](PAPER.md) preserves the motivating design essay. [The research plan](docs/RESEARCH.md) records falsifiable claims, limitations, and a route toward independent academic replication. The goal is a useful, reproducible research contribution; scientific acceptance and historical significance have to be earned by results.
+- **Contrastive directions and a block-output hook.** Same intervention family as activation addition and contrastive activation addition. The hook still writes the block output, not `hidden_states`, for the indexing reason the old code had already found.
+- **The four-layer subconscious.** Sea of noise, memories, and token sparks; associative filter; relational re-score; surprise charge; blend of the top two when they agree. That stack is the background process.
+- **Memory as latent traces the subconscious samples**, with strength that decays, and a cap on imagined material in the pool.
+- **More than one timescale.** The old limbic state kept fast, medium, and slow copies of each emotion. Here that is pressure, momentary emotion, and mood, because the request was specifically for pressure in vector space rather than three coupled ledgers.
+- **An AR(1) reading of a lived series,** from primordium's `fit_dynamics`, restated as a time constant, and willing to say when a series is too flat to estimate.
+
+Deliberately not carried over: the realtime thread, the face and the organism UI, neuromodulator names, the rule that the engine may only hold positive emotions, and false memories with no label. Negative channels are extracted and they steer. The host model's own alignment is untouched; this overlay does not remove it. Timescales are written down as parameters. The old project tried to fit a temperament and, failing that, used a flat one. A flat one hides the onset and decay the design is about. The geometry, which the model can actually supply, is the part that is measured.
+
+## Limitations and next steps
+
+- A single linear direction per name is a first-order sketch. Plenty of what a model does with emotion is not a direction you can add.
+- The names are the probes we asked, in English, in one carrier sentence. They are not discovered atoms of affect, and they will not travel to a model that has barely seen that wording.
+- Onset, decay, and the forgetting constants are chosen. They are easy to replace. They are not a fit to anyone's nervous system.
+- One block, one coefficient. The right coefficient is empirical and should be checked per model, with a steered completion next to an unsteered one, before anyone trusts the tone. Too large a coefficient garbles the text. Too small a one does nothing visible.
+- Memory is one vector and a string per exchange. There are no entities, no times, no "who said it."
+- The subconscious gloss is a retrieval, not a thought the model would endorse if you asked it.
+- Imagined traces are blends. They are labeled. They can still be recalled, and a recalled blend re-evokes a diluted feeling. That is a creativity path and also a way to contaminate the store. The fraction cap is the only guard.
+- Forgetting here is session-scale. A trace that matters at six hours is not a trace that matters at six months.
+- Greedy decoding is the default so a difference between steered and unsteered text is the overlay's, not the sampler's.
+- The mechanism demo's spoken lines are a fixed set scored by cosine. They exist so the math is visible without a download. They are not evidence about a pretrained model. Use `--model` for that.
+
+Worth doing next, in roughly this order: a held-out behavioral check that steering along an extracted direction moves completions in the probed direction more than a random direction of the same norm; per-model coefficient selection using the residual-RMS fraction already printed at extraction; more than one layer, only where a second layer earns it; letting `estimate_decay_tau` revise the channel clocks from a real session instead of the table in `channels.py`.
+
+## Layout
+
+```
+vitalis/channels.py        onset, decay, valence priors
+vitalis/basis.py           directions, cache file
+vitalis/pressure.py        the field
+vitalis/memory.py          significance and the forgetting curve
+vitalis/subconscious.py    L0–L3
+vitalis/appraise.py        hidden state → force
+vitalis/steering.py        the hook, and where blocks live
+vitalis/extract.py         one pass per host, then a file
+vitalis/engine.py          one turn: appraise, recall, dream, steer, store
+vitalis/hosts/             planted demo host, Transformers host
+vitalis/demo.py            the scripted session
+tests/                     math, memory, stack, hook, the demo's story
+```
+
+## References
+
+The intervention is in the family of [Activation Addition](https://arxiv.org/abs/2308.10248) (Turner et al.) and [Contrastive Activation Addition](https://arxiv.org/abs/2312.06681) (Rimsky et al.), and the broader [representation engineering](https://arxiv.org/abs/2310.01405) program (Zou et al.). Anthropic has reported emotion-related features with causal effects on behavior in one of their models, and they are explicit that this does not settle subjective experience. That result is not a result about this repository's vectors. The forgetting curve is the elementary exponential form associated with Ebbinghaus: retention falls as `exp(−t/τ)`, and `τ` here grows with significance.
