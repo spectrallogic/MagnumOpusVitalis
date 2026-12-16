@@ -7,6 +7,7 @@ import argparse
 from vitalis import __version__
 from vitalis.config import VitalisConfig
 from vitalis.demo import run_mechanism_demo, run_model_demo
+from vitalis.extract import RECOMMENDED_HOST, RECOMMENDED_LAYER
 from vitalis.format import format_state, format_turn
 
 
@@ -30,6 +31,8 @@ def main(argv: list[str] | None = None) -> None:
     _add_model_args(extract, model_required=True)
 
     args = parser.parse_args(argv)
+    if getattr(args, "model", None) == RECOMMENDED_HOST and getattr(args, "layer", None) is None:
+        args.layer = RECOMMENDED_LAYER
     if args.command == "demo" and not args.model:
         print(run_mechanism_demo(), end="")
         return

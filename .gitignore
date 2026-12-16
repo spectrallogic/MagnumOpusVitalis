@@ -10,4 +10,7 @@ profiles/
 state/
 results/
 *.npz
+!bases/*.npz
 !tests/fixtures/**
+site/node_modules/
+site/dist/

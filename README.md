@@ -67,11 +67,11 @@ Let the host hidden size be `d`. The basis is a set of unit directions `e_i` in 
 Each direction is a difference of means at one transformer block:
 
 ```
-e_i  =  normalize( mean(h | emotion i) − mean(h | neutral) )
+e_i  =  normalize( mean(h | emotion i) − mean(h | the other emotions) )
 valence = normalize( mean(h | pleasant) − mean(h | unpleasant) )
 ```
 
-The neutral set is shared. Joy is not defined as the opposite of sadness. If those two end up opposed, that is a property of the model, printed when you extract, not something the prompts forced. The scale stored with each direction is the size of that difference, so a later sentence about as emotional as the extraction prompts projects near 1.
+One versus the rest, not emotion-minus-neutral, and not emotion-minus-its-opposite. Joy is not defined as the negation of sadness. On Qwen2.5-1.5B a neutral contrast pointed every emotion the same way at every layer that was probed (the smallest cosine was still about +0.22): the big difference was "affective wording versus a flat sentence," and all nine classes share it. Subtracting the other emotions removes that shared axis. Whatever opposition is left is the model's. The neutral mean is still the centering baseline, so an ordinary sentence is not emotional merely for being a sentence. The scale stored with each direction is the size of the one-versus-rest difference, so a class mean projects near 1 on its own direction.
 
 ### The field
 
@@ -227,10 +227,12 @@ python -m vitalis demo
 
 A real causal LM. The first run extracts a basis and caches it under `~/.cache/vitalis` (override with `VITALIS_CACHE`). The next run only reads that file.
 
+The recommended host is **Qwen2.5-1.5B-Instruct**. A basis for it ships in `bases/`, at layer 16, and is used automatically. SmolLM2-135M-Instruct remains the fast check when you want a download that fits in a minute; its probes do not separate, which is why it is not the default.
+
 ```bash
+python -m vitalis demo --model Qwen/Qwen2.5-1.5B-Instruct
+python -m vitalis chat --model Qwen/Qwen2.5-1.5B-Instruct
 python -m vitalis extract --model HuggingFaceTB/SmolLM2-135M-Instruct
-python -m vitalis demo --model HuggingFaceTB/SmolLM2-135M-Instruct --device cpu
-python -m vitalis chat --model Qwen/Qwen2.5-1.5B-Instruct --emotion-alpha 2
 ```
 
 Chat commands: `/state`, `/dwell 30`, `/save path.npz`, `/quit`. Waiting between messages decays the field, because the chat loop follows the wall clock. `/dwell` advances engine time without a user turn, so the subconscious keeps sampling.
@@ -325,7 +327,52 @@ held       the greeting, significance 3.40, strength 4.38
 forgotten  the paperclips
 ```
 
-The bench sentence did not clear the recall threshold on this model. Centered hidden states of "my friend died" and "the bench we sat on" are not close here, and both the steered and unsteered replies still mention the loss because the last few turns are in the prompt. The overlay's store and the context window are different memories. Re-evocation without that prompt cue is what the mechanism demo isolates, by planting the bench in the same topic direction as the death and leaving it out of the emotion appraisal. A larger model whose probes actually oppose each other, and whose sentences separate in hidden space, is the measurement this 135M run does not pretend to be.
+The bench sentence did not clear the recall threshold on this model. SmolLM2-135M is the fast check, not the host to trust for geometry.
+
+### Qwen2.5-1.5B-Instruct, the recommended host
+
+Layer 16 of 28, hidden size 1536, CPU, float32. The shipped file is `bases/Qwen_Qwen2.5-1.5B-Instruct-L16.npz` (128,022 bytes). `demo` and `chat` use layer 16 for this model instead of the generic 62% default, because a sweep of every block showed the useful separation here. A neutral contrast, at every layer tried, kept a minimum cosine of about +0.22: all nine directions shared an "emotional versus flat" axis. One-versus-rest is what the extractor uses now.
+
+Cosine at layer 16, one-versus-rest (rows abbreviated to the pairs that matter):
+
+```
+joy–disgust      −0.41     joy–anger        −0.39
+sadness–calm     −0.40     fear–affection   −0.39
+joy–fear         −0.31     sadness–curiosity −0.28
+calm–surprise    −0.22
+```
+
+Pushing joy and disgust together, the two most opposed directions, produces conflict 0.22. A 180° pair still cannot: nothing in this basis is a perfect opposite, and conflict only counts two channels that are both positive.
+
+The death sentence is read as sadness +0.98, calm −0.98, fear +0.40, anger +0.39. Calm falling while sadness rises is the negative cosine, not a second label. Eight minutes later that trace is still strength 2.96 (significance 3.18). The paperclip trace is weaker (significance 1.45, strength 0.72) and has not yet fallen through the floor; on this model the reply was cheerful, so the encoding was not trivial. The mechanism demo, where paperclips are planted as nearly unemotional, is where the drop below the floor is obvious inside twelve minutes.
+
+Centered hidden-state cosine, death versus the others: paperclips 0.29, "the bench we used to sit on" 0.35, "the park bench" 0.22. The recall floor is 0.30, so the bench we sat on is retrieved and the paperclips are not. After the feeling had gone back to rest (sadness −0.08, fear ~0), that recall moved the state to fear +0.66, anger +0.78, sadness +0.20, calm −0.66, and the greedy reply changed:
+
+```
+unsteered  It sounds like you had a normal day. Sometimes life is busy and mundane,
+steered    It sounds like you're going through some tough emotions right now.
+```
+
+The prompt was the same. The difference is the vector added at layer 16. The death sentence itself, where the words already say someone died, only nudged an already-sympathetic reply ("can be an" versus "can be very"). The bench is the turn where the overlay, not the prompt, is doing the work.
+
+## On a phone
+
+Alan’s browser games live at `https://spectrallogic.github.io/…`. Vitalis has the same kind of page:
+
+**https://spectrallogic.github.io/MagnumOpusVitalis/**
+
+It is a single static site. Nothing is installed. The pressure field, the bars, the fading memories, and the subconscious line are the overlay math, compiled to a few kilobytes of JavaScript. The field draws each emotion from the Gram matrix (opposed pairs are red lines; they brighten when both are felt) and a mood halo behind the momentary glow.
+
+The voice is labeled as a stand-in. Replies are the fixed lines scored by cosine with topic plus the steering vector, the same mouth as `python -m vitalis demo`. A page cannot do what the Python hook does. transformers.js and WebGPU can run a small network, and they do not hand you the residual stream of a decoder block, so activation addition cannot be applied token by token in the browser. Shipping a 1.5B model into a Pixel would also miss the point of “fast to load.” The geometry file for the recommended host is a few hundred kilobytes; the page uses those directions. The sentence-to-vector map is planted, so the bench story is visible on a phone even when a model’s raw hidden states would not have retrieved it. That tradeoff is written on the page.
+
+One-time setting, after this branch is merged: on the GitHub repo, **Settings → Pages → Build and deployment → Source: GitHub Actions**. The workflow `.github/workflows/pages.yml` publishes `site/` on every push to `master`. Until that source is selected, the URL 404s. No other secret or token is required.
+
+```bash
+cd site
+npm install
+npm test
+npm run dev
+```
 
 ## Plug in a host
 
@@ -355,7 +402,7 @@ To point the basis at a different depth:
 python -m vitalis extract --model <id> --layer 18 --rebuild-basis
 ```
 
-The default layer is about 62% of the way through the stack, where linear features of this kind are often easiest to read. It is a default, not a result. If a direction comes out near zero, the extractor refuses it rather than storing noise.
+For a host that does not already have a shipped basis, the default layer is about 62% of the way through the stack. Qwen2.5-1.5B-Instruct is the exception: its shipped basis is layer 16, and the launcher selects that layer for this model id. If a direction comes out near zero, the extractor refuses it rather than storing noise.
 
 ## Tests
 

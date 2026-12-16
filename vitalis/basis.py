@@ -22,7 +22,7 @@ from vitalis.channels import CHANNEL_ORDER
 from vitalis.mathutil import unit
 
 
-BASIS_VERSION = 1
+BASIS_VERSION = 2
 
 
 @dataclass

@@ -4,14 +4,21 @@ One forward per prompt, batched. The result is a few hundred kilobytes.
 Later runs of the same model, layer, and prompt set load the file instead
 of touching the host.
 
-    direction_i = normalize(mean(h | emotion_i) - mean(h | neutral))
-    valence     = normalize(mean(h | pleasant) - mean(h | unpleasant))
-    scale_i     = ||mean(h | emotion_i) - mean(h | neutral)||
+    direction_i = normalize(mean(h | emotion_i) − mean(h | the other emotions))
+    valence     = normalize(mean(h | pleasant) − mean(h | unpleasant))
+    scale_i     = ||mean(h | emotion_i) − mean(h | the other emotions)||
 
-``scale_i`` is the projection a prompt from the extraction set produces, so
-later appraisals are in "extraction-prompt units." ``residual_rms`` is the
-per-coordinate RMS of the last-token states that were read, reported so a
-steering coefficient can be judged against the size of the residual stream.
+One-versus-rest, not emotion-minus-neutral. On Qwen2.5-1.5B the neutral
+contrast pointed every emotion the same way (minimum cosine about +0.22 at
+every layer that was probed): the dominant difference was "affective wording
+versus a flat sentence," which all nine classes share. Subtracting the other
+emotions removes that shared axis, and opposed pairs appear. The neutral mean
+is still stored as the centering baseline, so an ordinary sentence does not
+look emotional just because it is a sentence.
+
+``scale_i`` puts a class mean near 1 on its own direction. ``residual_rms``
+is the per-coordinate RMS of the states that were read, so a steering
+coefficient can be judged against the size of the residual stream.
 """
 
 from __future__ import annotations
@@ -46,14 +53,17 @@ def extract_basis(host, layer: int | None = None, *, progress: bool = True) -> E
     if progress:
         print(f"extracting {len(names)} emotion directions at layer {layer} from {host.model_id}")
     neutral = _mean_hidden(host, NEUTRAL, "neutral", progress)
+    means = {}
+    collected = [neutral]
+    for name in names:
+        means[name] = _mean_hidden(host, catalog()[name], name, progress)
+        collected.append(means[name])
     directions = []
     scales = []
     separations = {}
-    collected = [neutral]
     for name in names:
-        mean = _mean_hidden(host, catalog()[name], name, progress)
-        collected.append(mean)
-        raw = mean - neutral
+        others = np.mean([means[other] for other in names if other != name], axis=0)
+        raw = means[name] - others
         scale = float(np.linalg.norm(raw))
         if scale < 1e-6:
             raise RuntimeError(
@@ -79,6 +89,7 @@ def extract_basis(host, layer: int | None = None, *, progress: bool = True) -> E
     meta = {
         "separations": separations,
         "prompt_hash": prompt_hash(),
+        "contrast": "one-vs-rest",
         "extracted_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "valence_norm": None if valence is None else round(float(np.linalg.norm(valence_raw)), 5),
     }
@@ -98,6 +109,36 @@ def extract_basis(host, layer: int | None = None, *, progress: bool = True) -> E
     return basis
 
 
+RECOMMENDED_HOST = "Qwen/Qwen2.5-1.5B-Instruct"
+# Middle block on the 28-layer 1.5B model. Chosen after a layer sweep:
+# one-versus-rest opposes some pairs here, and "the bench we sat on" sits
+# nearer the death sentence than a paperclip sentence does. The generic
+# 62% default is still used for every other host.
+RECOMMENDED_LAYER = 16
+
+
+def bundled_basis(model_id: str, layer: int) -> tuple[EmotionBasis, Path] | None:
+    """A basis shipped in ``bases/`` for this model, layer, and prompt catalog."""
+    root = Path(__file__).resolve().parents[1] / "bases"
+    if not root.is_dir():
+        return None
+    from vitalis.prompts import prompt_hash
+
+    want = prompt_hash()
+    for path in sorted(root.glob("*.npz")):
+        try:
+            basis = EmotionBasis.load(path)
+        except (OSError, ValueError, KeyError):
+            continue
+        if basis.model_id != model_id or basis.layer != int(layer):
+            continue
+        if basis.metadata.get("prompt_hash") not in (None, want):
+            continue
+        if basis.metadata.get("prompt_hash") == want:
+            return basis, path
+    return None
+
+
 def load_or_extract(
     host,
     layer: int | None = None,
@@ -107,6 +148,13 @@ def load_or_extract(
 ) -> tuple[EmotionBasis, Path]:
     if layer is None:
         layer = int(getattr(host, "layer"))
+    if not force:
+        bundled = bundled_basis(str(host.model_id), int(layer))
+        if bundled is not None:
+            basis, path = bundled
+            if progress:
+                print(f"using shipped basis {path}")
+            return basis, path
     path = cache_path(host.model_id, layer)
     if path.exists() and not force:
         if progress:

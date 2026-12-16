@@ -50,7 +50,7 @@ class VitalisConfig:
     imagined_confidence: float = 0.45
     imagined_sig_scale: float = 0.55
     mood_congruent: float = 0.65
-    min_recall_cosine: float = 0.40
+    min_recall_cosine: float = 0.30
     recall_k: int = 3
     reevoke_gain: float = 1.05
 
