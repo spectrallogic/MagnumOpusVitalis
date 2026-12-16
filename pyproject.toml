@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "magnum-opus-vitalis"
+version = "0.2.0"
+description = "A latent-space overlay that gives a frozen language model emotions, memory, and a subconscious."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+]
+
+[project.optional-dependencies]
+host = [
+    "torch>=2.2",
+    "transformers>=4.45",
+    "jinja2>=3.1.6",
+]
+dev = [
+    "pytest>=8.0",
+    "torch>=2.2",
+    "transformers>=4.45",
+    "jinja2>=3.1.6",
+]
+
+[project.scripts]
+vitalis = "vitalis.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["vitalis*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
