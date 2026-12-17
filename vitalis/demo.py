@@ -181,6 +181,7 @@ def run_model_demo(
     layer: int | None = None,
     emotion_alpha: float | None = None,
     trust_remote_code: bool = False,
+    gate: float | None = None,
 ) -> str:
     """Short conversation on a real causal LM. Prints via return value."""
     from vitalis.extract import apply_steer_coefficients, load_or_extract, steer_fraction
@@ -207,13 +208,17 @@ def run_model_demo(
     apply_steer_coefficients(config, basis, emotion_alpha)
     fraction = steer_fraction(basis, config.emotion_alpha)
     engine = Vitalis(host, basis, config)
+    from vitalis.gate import attach_opened_gate
+
+    gate_line = attach_opened_gate(host, gate)
     lines = [
         "Vitalis model demo",
         f"host {model_id}  layer {basis.layer}/{host.num_layers}  hidden {basis.hidden_size}",
         f"basis step took {elapsed:.2f}s (extract or cache read)",
         f"cache re-read {cache_s * 1000:.1f} ms   file {path.stat().st_size} bytes",
-        f"emotion alpha {config.emotion_alpha:.2f} is {fraction:.2f}× residual RMS at full intensity",
-        "Prompts contain no emotion labels. A control reply is generated with δ = 0.",
+        f"emotion weight {config.emotion_alpha:.2f} is {fraction:.2f} of the life vector at full intensity",
+        gate_line,
+        "Prompts contain no emotion labels. A control reply is generated with the write gate suspended.",
         "",
     ]
     script = [

@@ -1,5 +1,5 @@
 import "./style.css";
-import { Life, conflictOf, layoutEmotions, strengthAt, type Thought, type Turn, type WorldPack } from "./engine";
+import { Life, conflictOf, layoutEmotions, strengthAt, type Bubble, type Thought, type Turn, type WorldPack } from "./engine";
 import { Host, preferredSize, type ReadyModel } from "./host";
 import type { ChatTurn } from "./protocol";
 import { attachVoice, type VoicePhase } from "./voice";
@@ -39,6 +39,11 @@ app.innerHTML = `
   <div class="progress" id="progress"><span id="bar"></span></div>
   <div class="field-wrap"><canvas id="field" width="800" height="520"></canvas></div>
   <div class="channels" id="channels"></div>
+  <section class="life" id="life" aria-label="Subconscious">
+    <div class="life-head"><span>subconscious</span><span id="life-meta">quiet</span></div>
+    <div class="substrate" id="substrate"></div>
+    <div class="stack" id="stack"></div>
+  </section>
   <div class="thought" id="thought">(quiet)</div>
   <div class="log" id="log"></div>
   <div class="memories" id="memories"></div>
@@ -61,6 +66,9 @@ const clock = document.querySelector("#clock") as HTMLElement;
 const canvas = document.querySelector("#field") as HTMLCanvasElement;
 const channels = document.querySelector("#channels") as HTMLElement;
 const thoughtEl = document.querySelector("#thought") as HTMLElement;
+const lifeMeta = document.querySelector("#life-meta") as HTMLElement;
+const substrateEl = document.querySelector("#substrate") as HTMLElement;
+const stackEl = document.querySelector("#stack") as HTMLElement;
 const log = document.querySelector("#log") as HTMLElement;
 const memories = document.querySelector("#memories") as HTMLElement;
 const statusEl = document.querySelector("#status") as HTMLElement;
@@ -114,7 +122,7 @@ function mechanismNote(ready: ReadyModel | null): void {
     : ready.embedder
       ? "What you say is read by MiniLM, on this device, against the emotion probes, and that reading moves the field. The same embedder is what memory matches on."
       : "The memory embedder did not start, so the field is read from word-embedding cosines only and recall is off.";
-  note.innerHTML = `${which} The feeling shifts the next-token logits using a table from that checkpoint's own word embeddings. ${memory} <button type="button" id="more">How</button>`;
+  note.innerHTML = `${which} Emotion and the surfaced thought steer the next-token logits together. The layers under the ring are the subconscious: memories and links, candidate futures, then filters. ${memory} <button type="button" id="more">How</button>`;
   document.querySelector("#more")?.addEventListener("click", () => {
     const extra = document.querySelector("#why");
     if (extra) {
@@ -124,7 +132,7 @@ function mechanismNote(ready: ReadyModel | null): void {
     const span = document.createElement("span");
     span.id = "why";
     span.textContent =
-      " This is a logit bias, not activation addition. The ONNX graph does not expose a decoder block's residual stream, so a vector cannot be added there. Each token's logit moves by how aligned that token's embedding is with the momentary feeling and the mood, after a memory and the background thought have updated the field. On a sentence that already says someone died, the change is a different wording of the same sympathy. On a neutral sentence the prompt still does most of the work. The ring and the red conflict lines are the Qwen2.5-1.5B layer-16 geometry. The system prompt does not name an emotion. Nothing on this page is a canned reply.";
+      " The ONNX graph has no residual stream, so this page cannot run the RMSNorm write gate. The logit bias is the stand-in: the feeling, plus the surfaced thought projected onto the emotion directions, shifts each token by the cosine of that token's own embedding. Benefit and risk in the stack are heuristics (on-topic, and opposed to the mood). Accuracy is how grounded a candidate is in a stored trace. Affect is the cosine with the current feeling. People and ideas named under a memory are a word list, not the model's judgment. The system prompt does not name an emotion, and it does not list the candidates that were pruned. Nothing on this page is a canned reply.";
     note.appendChild(span);
   });
 }
@@ -286,15 +294,32 @@ function normOf(v: ArrayLike<number>): number {
   return Math.sqrt(s);
 }
 
-function showThought(thought: Thought | undefined): void {
+function showThought(thought: Thought | undefined, bubble?: Bubble | null): void {
   if (!thought || thought.source === "none") {
     thoughtEl.textContent = "(quiet)";
     thoughtEl.classList.remove("surprise");
-    return;
+  } else {
+    const mark = thought.surprise ? "surprise · " : "";
+    thoughtEl.textContent = `${mark}${thought.gloss}`;
+    thoughtEl.classList.toggle("surprise", thought.surprise);
   }
-  const mark = thought.surprise ? "surprise · " : "";
-  thoughtEl.textContent = `${mark}${thought.gloss}`;
-  thoughtEl.classList.toggle("surprise", thought.surprise);
+  if (bubble) paintBubble(bubble);
+}
+
+function paintBubble(bubble: Bubble): void {
+  lifeMeta.textContent = bubble.surfaced.length ? "surfaced" : "filtering";
+  substrateEl.textContent = bubble.notes.join("  ·  ");
+  const rows = [...bubble.rows.filter((row) => row.status === "surfaced"), ...bubble.rows.filter((row) => row.status !== "surfaced")].slice(0, 8);
+  stackEl.innerHTML = rows
+    .map((row) => {
+      const pruned = row.status.startsWith("pruned");
+      const by = pruned ? row.status.replace("pruned-", "") : row.status;
+      return `<article class="row ${pruned ? "pruned" : "up"}">
+        <div class="row-top"><b>${escapeHtml(row.gloss)}</b><span>${escapeHtml(by)}</span></div>
+        <div class="scores">benefit ${row.benefit.toFixed(2)} · risk ${row.risk.toFixed(2)} · acc ${row.accuracy.toFixed(2)} · affect ${row.affect.toFixed(2)}</div>
+      </article>`;
+    })
+    .join("");
 }
 
 function topChannels(values: Float64Array, names: string[]): string {
@@ -324,7 +349,7 @@ async function flow(seconds: number): Promise<void> {
     await wait(24);
   }
   const thoughts = life.dwell(2);
-  showThought(thoughts[thoughts.length - 1]);
+  showThought(thoughts[thoughts.length - 1], life.lastBubble);
   render();
 }
 
@@ -348,7 +373,7 @@ async function respond(text: string, compare: boolean, speak: boolean, mine: num
     const sensed = await host.sense(clean);
     if (mine !== epoch) return;
     const opened = life.openTurn(clean, Float64Array.from(sensed.appraisal), Float64Array.from(sensed.embedding));
-    showThought(opened.thought);
+    showThought(opened.thought, opened.bubble);
     render();
     const messages: ChatTurn[] = [{ role: "system", content: SYSTEM }, ...history(), { role: "user", content: clean }];
     let unsteered = "";

@@ -41,6 +41,17 @@ def format_turn(engine: Vitalis, turn: Turn) -> str:
         f"thought    [{thought.source}{flag} {thought.salience:.2f}] {thought.gloss}",
         f"steer ‖δ‖  {turn.steering_norm:.2f}",
     ]
+    bubble = getattr(turn, "bubble", None)
+    if bubble is not None and bubble.rows:
+        lines.append("layers     " + " · ".join(bubble.notes))
+        shown = [row for row in bubble.rows if row.status == "surfaced"]
+        shown += [row for row in bubble.rows if row.status.startswith("pruned")][:4]
+        for row in shown:
+            lines.append(
+                f"  {row.status:<16} {row.source:<16} "
+                f"b {row.benefit:+.2f}  r {row.risk:.2f}  a {row.accuracy:.2f}  e {row.affect:+.2f}  "
+                f"{_short(row.gloss, 48)}"
+            )
     if turn.unsteered is not None:
         lines.append(f"unsteered  {turn.unsteered}")
     lines.append(f"vitalis ›  {turn.reply}")
@@ -67,6 +78,14 @@ def format_state(engine: Vitalis) -> str:
             f"str={item['strength']:.3f} sig={item['significance']:.2f} "
             f"reh={item['rehearsals']}  {_short(item['text'], 64)}"
         )
+    rels = snap.get("relations") or []
+    people = [item for item in rels if item["kind"] != "event"]
+    if people:
+        lines.append("relations")
+        for item in people[:8]:
+            lines.append(
+                f"  {item['kind']:<7} {item['label']:<16} str={item['strength']:.2f}"
+            )
     if snap["forgotten"]:
         lines.append("forgotten")
         for text in snap["forgotten"][-6:]:

@@ -1,4 +1,4 @@
-"""Command line: ``python -m vitalis demo|chat|extract``."""
+"""Command line: ``python -m vitalis demo|chat|extract|gate``."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from vitalis.format import format_state, format_turn
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         prog="vitalis",
-        description="A latent-space overlay: emotion as pressure, memory that fades, a subconscious.",
+        description="One latent-space add-on: emotion as pressure, memory, relationships, and a layered subconscious.",
     )
     parser.add_argument("--version", action="version", version=f"vitalis {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -30,7 +30,17 @@ def main(argv: list[str] | None = None) -> None:
     extract = commands.add_parser("extract", help="extract or reload a cached emotion basis")
     _add_model_args(extract, model_required=True)
 
+    commands.add_parser(
+        "gate",
+        help="show the zero-init write gate on a tiny random GPT-2 (no download)",
+    )
+
     args = parser.parse_args(argv)
+    if args.command == "gate":
+        from vitalis.gate import run_gate_demo
+
+        print(run_gate_demo(), end="")
+        return
     if getattr(args, "model", None) == RECOMMENDED_HOST and getattr(args, "layer", None) is None:
         args.layer = RECOMMENDED_LAYER
     if args.command == "demo" and not args.model:
@@ -46,6 +56,7 @@ def main(argv: list[str] | None = None) -> None:
                 layer=args.layer,
                 emotion_alpha=args.emotion_alpha,
                 trust_remote_code=args.trust_remote_code,
+                gate=args.gate,
             ),
             end="",
         )
@@ -61,7 +72,13 @@ def _add_model_args(parser: argparse.ArgumentParser, model_required: bool = Fals
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--layer", type=int, default=None, help="block index; default is ~62%% through the stack")
     parser.add_argument("--rebuild-basis", action="store_true")
-    parser.add_argument("--emotion-alpha", type=float, default=None, help="activation-addition coefficient")
+    parser.add_argument("--emotion-alpha", type=float, default=None, help="relative weight of emotion inside the life vector")
+    parser.add_argument(
+        "--gate",
+        type=float,
+        default=None,
+        help="RMSNorm write-gate value. Omit to open a shut gate to the 0.18 residual fraction. 0 leaves it shut.",
+    )
     parser.add_argument("--trust-remote-code", action="store_true")
 
 
@@ -114,8 +131,12 @@ def _chat(args) -> None:
         )
         apply_steer_coefficients(config, basis, args.emotion_alpha)
         engine = Vitalis(host, basis, config)
+        from vitalis.gate import attach_opened_gate
+
+        gate_line = attach_opened_gate(host, args.gate)
         print(
             f"\nVitalis on {args.model}, layer {basis.layer}. Basis cache {path.name}.\n"
+            f"{gate_line}\n"
             "Commands: /state   /dwell 30   /save path.npz   /quit\n"
             "Emotion is not written into the prompt. Waiting decays it.\n"
         )
