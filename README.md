@@ -399,7 +399,7 @@ Alan’s browser games live at `https://spectrallogic.github.io/…`. Vitalis ha
 
 **https://spectrallogic.github.io/MagnumOpusVitalis/**
 
-It is a single static site. Nothing is installed. The shell (the ring, the bars, the fading memories, the thought line) is a few kilobytes and paints immediately. The language model downloads after that, in the background, and the browser keeps it: the second open does not fetch the weights again.
+It is a single static site. Nothing is installed. The shell (the ring, the bars, the fading memories, the thought line) is a few kilobytes and paints immediately. A card under the note checks the browser cache Transformers.js uses (`transformers-cache`) before touching the network. If the weight file is already there, the card says it is saved on this phone and is loading into memory. If it is not, the card says so and names the size of that file. While bytes move, the card shows the file name and, when the response has a Content-Length, megabytes done over the total and a percent. A missing length shows bytes so far and a moving bar, not a made-up percent. Clear saved model deletes that cache. The copy already in memory stays until the page is reloaded.
 
 The words are sampled from a real instruct model running in the page, via transformers.js:
 
