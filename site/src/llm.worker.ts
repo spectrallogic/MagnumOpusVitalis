@@ -12,6 +12,7 @@ import {
 import type { HostIn, HostOut } from "./protocol";
 import { EMOTION_PROBES, NEUTRAL_PROBES, PROBE_NAMES, fitPrototypes, projectAppraisal, type Prototypes } from "./probes";
 import { appraiseTokens, applyLogitBias, parseBias, type BiasMeta, type BiasTable } from "./steer";
+import { biasUrl, resolveSiteRoot } from "./biasLocate";
 import { CACHE_NAME, WEIGHT_BYTES, cacheHasUrl, weightFile, weightUrl } from "./modelStatus";
 
 env.allowLocalModels = false;
@@ -157,14 +158,36 @@ async function hasWebGPU(): Promise<boolean> {
   }
 }
 
-async function loadBias(base: string, slug: Slug): Promise<void> {
-  const root = base.endsWith("/") ? base : `${base}/`;
-  const metaRes = await fetch(`${root}bias/${slug}.json`);
-  const binRes = await fetch(`${root}bias/${slug}.bin`);
-  if (!metaRes.ok || !binRes.ok) throw new Error(`Missing the logit table for ${slug}.`);
-  meta = (await metaRes.json()) as BiasMeta;
-  const table = parseBias(await binRes.arrayBuffer(), meta.names);
-  bias = new EmotionLogits(table);
+function siteRoot(base: string): string {
+  const from = (globalThis as { location?: { href: string } }).location?.href || "https://localhost/";
+  return resolveSiteRoot(base, from);
+}
+
+async function loadBias(base: string, slug: Slug): Promise<boolean> {
+  const root = siteRoot(base);
+  try {
+    const metaRes = await fetch(biasUrl(root, slug, "json"));
+    const binRes = await fetch(biasUrl(root, slug, "bin"));
+    if (!metaRes.ok || !binRes.ok) {
+      meta = null;
+      bias = null;
+      return false;
+    }
+    const parsed = (await metaRes.json()) as BiasMeta;
+    const table = parseBias(await binRes.arrayBuffer(), parsed.names);
+    if (table.vocab !== parsed.vocab) {
+      meta = null;
+      bias = null;
+      return false;
+    }
+    meta = parsed;
+    bias = new EmotionLogits(table);
+    return true;
+  } catch {
+    meta = null;
+    bias = null;
+    return false;
+  }
 }
 
 async function loadEmbedder(): Promise<boolean> {
@@ -273,8 +296,8 @@ async function boot(base: string, prefer: "large" | "small"): Promise<void> {
   const embedderOk = await loadEmbedder();
   let device = "wasm";
   let dtype = "q4";
+  let steering = await loadBias(base, slug);
   try {
-    await loadBias(base, slug);
     ({ device, dtype } = await loadGenerator(slug, gpu));
   } catch (error) {
     if (slug === "qwen2.5-0.5b") throw error;
@@ -286,7 +309,7 @@ async function boot(base: string, prefer: "large" | "small"): Promise<void> {
       },
     });
     slug = "qwen2.5-0.5b";
-    await loadBias(base, slug);
+    steering = await loadBias(base, slug);
     ({ device, dtype } = await loadGenerator(slug, gpu));
   }
   post({
@@ -296,15 +319,18 @@ async function boot(base: string, prefer: "large" | "small"): Promise<void> {
     dtype,
     slug,
     embedder: embedderOk,
+    steering,
   });
 }
 
 async function generate(id: number, messages: unknown, coeffs: number[], maxNewTokens: number): Promise<void> {
-  if (!generator || !tokenizer || !bias) throw new Error("The model is not loaded yet.");
-  bias.aborted = false;
-  bias.coeffs = Float64Array.from(coeffs);
+  if (!generator || !tokenizer) throw new Error("The model is not loaded yet.");
   const list = new LogitsProcessorList();
-  list.push(bias);
+  if (bias) {
+    bias.aborted = false;
+    bias.coeffs = Float64Array.from(coeffs);
+    list.push(bias);
+  }
   let streamed = "";
   const streamer = new TextStreamer(tokenizer, {
     skip_prompt: true,
@@ -325,7 +351,7 @@ async function generate(id: number, messages: unknown, coeffs: number[], maxNewT
     post({ type: "done", id, text: replyText(output, streamed) });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (bias.aborted || /aborted/i.test(message)) {
+    if ((bias && bias.aborted) || /aborted/i.test(message)) {
       post({ type: "done", id, text: streamed.trim() });
       return;
     }
@@ -346,12 +372,14 @@ scope.onmessage = (ev) => {
         return;
       }
       if (message.type === "sense") {
-        if (!meta || !tokenizer) throw new Error("The model is not loaded yet.");
+        if (!tokenizer) throw new Error("The model is not loaded yet.");
         const embedding = await embed(message.text);
         const appraisal =
           prototypes && embedding.length
             ? Array.from(projectAppraisal(embedding, prototypes))
-            : Array.from(appraiseTokens(tokenIds(message.text), bias!.table, meta));
+            : bias && meta
+              ? Array.from(appraiseTokens(tokenIds(message.text), bias.table, meta))
+              : [0, 0, 0, 0, 0, 0, 0, 0, 0];
         post({ type: "sense", id: message.id, appraisal, embedding });
         return;
       }

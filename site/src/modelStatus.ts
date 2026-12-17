@@ -49,7 +49,7 @@ export type ModelEvent =
       fromCache: boolean;
     }
   | { kind: "initializing"; detail: string }
-  | { kind: "ready"; label: string; device: string; dtype: string }
+  | { kind: "ready"; label: string; device: string; dtype: string; steering?: boolean }
   | { kind: "error"; message: string }
   | { kind: "cleared"; removed: boolean };
 
@@ -192,7 +192,7 @@ export function reduceStatus(view: ModelView, event: ModelEvent, chunks: Map<str
     return {
       phase: "ready",
       title: "Ready",
-      body: `${event.label} · ${event.device} · ${event.dtype}`,
+      body: `${event.label} · ${event.device} · ${event.dtype}${event.steering === false ? " · steering unavailable" : ""}`,
       fileLine: "",
       file: "",
       percent: 100,

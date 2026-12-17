@@ -126,7 +126,7 @@ const ear = attachVoice({
 });
 
 function base(): string {
-  return import.meta.env.BASE_URL || "./";
+  return new URL(import.meta.env.BASE_URL || "./", window.location.href).href;
 }
 
 function setStatus(text: string): void {
@@ -167,7 +167,12 @@ function mechanismNote(ready: ReadyModel | null): void {
     : ready.embedder
       ? "What you say is read by MiniLM, on this device, against the emotion probes, and that reading moves the field. The same embedder is what memory matches on."
       : "The memory embedder did not start, so the field is read from word-embedding cosines only and recall is off.";
-  note.innerHTML = `${which} Emotion and the surfaced thought steer the next-token logits together. The layers under the ring are the subconscious: memories and links, candidate futures, then filters. ${memory} <button type="button" id="more">How</button>`;
+  const steer = !ready
+    ? "Emotion and the surfaced thought steer the next-token logits together."
+    : ready.steering
+      ? "Emotion and the surfaced thought steer the next-token logits together."
+      : "Steering is unavailable: this checkpoint's logit table did not load, so the reply is the model's own words and the feeling is not added to the logits.";
+  note.innerHTML = `${which} ${steer} The layers under the ring are the subconscious: memories and links, candidate futures, then filters. ${memory} <button type="button" id="more">How</button>`;
   document.querySelector("#more")?.addEventListener("click", () => {
     const extra = document.querySelector("#why");
     if (extra) {
@@ -515,7 +520,7 @@ host.onModel = (event) => {
 
 host.onReady = (ready) => {
   model = ready;
-  showModel({ kind: "ready", label: ready.modelId, device: ready.device, dtype: ready.dtype });
+  showModel({ kind: "ready", label: ready.modelId, device: ready.device, dtype: ready.dtype, steering: ready.steering });
   storyBtn.disabled = false;
   sendBtn.disabled = false;
   mechanismNote(ready);
