@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "magnum-opus-vitalis"
-version = "0.2.0"
-description = "A latent-space overlay that gives a frozen language model emotions, memory, and a subconscious."
+version = "0.3.0"
+description = "One latent-space add-on: emotion as pressure, memory, relationships, and a layered subconscious on a frozen language model."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [

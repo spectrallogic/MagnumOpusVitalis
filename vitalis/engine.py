@@ -21,7 +21,8 @@ from vitalis.config import VitalisConfig
 from vitalis.mathutil import cosine, unit
 from vitalis.memory import MemoryStore, Recall
 from vitalis.pressure import PressureField
-from vitalis.subconscious import Subconscious, Thought, samples_from_pool
+from vitalis.relations import RelationGraph
+from vitalis.subconscious import Bubble, Subconscious, Thought, samples_from_pool
 
 
 @dataclass
@@ -42,6 +43,7 @@ class Turn:
     steering_norm: float
     encoded_id: int | None
     time_s: float
+    bubble: Bubble | None = None
 
 
 class Vitalis:
@@ -56,6 +58,7 @@ class Vitalis:
             )
         self.field = PressureField(basis, self.config)
         self.memory = MemoryStore(basis.hidden_size, self.config)
+        self.relations = RelationGraph(basis.hidden_size, self.config)
         self.rng = np.random.default_rng(self.config.seed)
         self.subconscious = Subconscious(
             dim=basis.hidden_size, config=self.config, rng=self.rng
@@ -175,6 +178,14 @@ class Vitalis:
                 now=self.field.t,
                 relevance=relevance,
             )
+            self.relations.observe(
+                text=text,
+                key=key,
+                emotion_latent=self.field.emotion_latent(),
+                now=self.field.t,
+                salience=float(encoded.significance) if encoded is not None else float(self.field.intensity()),
+                memory_id=None if encoded is None else int(encoded.id),
+            )
         self.last_hidden = centered.copy()
         self.messages = messages + [{"role": "assistant", "content": reply}]
         cap = max(2, int(self.config.max_history_turns) * 2)
@@ -197,6 +208,7 @@ class Vitalis:
             steering_norm=float(np.linalg.norm(delta)),
             encoded_id=None if encoded is None else encoded.id,
             time_s=self.field.t,
+            bubble=thought.bubble,
         )
 
     def steering_delta(self, thought: Thought, recalls: list[Recall]) -> np.ndarray:
@@ -247,6 +259,16 @@ class Vitalis:
             ],
             "forgotten": [item.text for item in self.memory.forgotten],
             "surprise_charge": self.subconscious.charge,
+            "relations": [
+                {
+                    "id": node.id,
+                    "kind": node.kind,
+                    "label": node.label,
+                    "strength": node.strength_at(self.field.t),
+                    "salience": node.salience,
+                }
+                for node in self.relations.nodes
+            ],
         }
 
     # ------------------------------------------------------------------
@@ -292,7 +314,7 @@ class Vitalis:
             arrays[f"emo_{trace.id}"] = trace.emotion
             arrays[f"lat_{trace.id}"] = trace.emotion_latent
         meta = {
-            "version": 1,
+            "version": 2,
             "t": self.field.t,
             "charge": self.subconscious.charge,
             "messages": self.messages,
@@ -300,6 +322,9 @@ class Vitalis:
             "model_id": self.basis.model_id,
             "traces": traces,
         }
+        rel_meta, rel_arrays = self.relations.export()
+        meta["relations"] = rel_meta
+        arrays.update(rel_arrays)
         np.savez_compressed(path, meta=np.asarray(json.dumps(meta)), **arrays)
 
     def load_state(self, path: str | Path) -> None:
@@ -307,7 +332,8 @@ class Vitalis:
 
         with np.load(path, allow_pickle=False) as data:
             meta = json.loads(str(data["meta"]))
-            if int(meta.get("version", 0)) != 1:
+            version = int(meta.get("version", 0))
+            if version not in (1, 2):
                 raise ValueError("unrecognized state file")
             if meta.get("model_id") != self.basis.model_id:
                 raise ValueError(
@@ -349,6 +375,8 @@ class Vitalis:
                         faded=bool(item["faded"]),
                     )
                 )
+            if version >= 2 and isinstance(meta.get("relations"), dict):
+                self.relations.restore(meta["relations"], data)
 
     # ------------------------------------------------------------------
     def _dream(self, context: np.ndarray, dt: float) -> Thought:
@@ -363,7 +391,11 @@ class Vitalis:
             spark_labels=self.spark_labels,
             conflict=self.field.conflict(),
             dt=float(dt),
+            relations=self.relations.alive(self.field.t),
+            arousal=float(np.linalg.norm(self.field.a)),
         )
+        if thought.relation_ids:
+            self.relations.rehearse(thought.relation_ids, self.field.t)
         if thought.salience > 0.0 and float(np.linalg.norm(thought.vector)) > 1e-8:
             self.field.impulse(self.config.thought_force * thought.salience * unit(thought.vector))
         self._maybe_imagine(thought)

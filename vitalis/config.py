@@ -71,6 +71,15 @@ class VitalisConfig:
     sample_temperature: float = 4.0
     blend_margin: float = 0.20
     thought_force: float = 0.10
+    # Futures and the filters above them. Accuracy is a grounding weight.
+    # Benefit and risk are heuristics (see subconscious.py). Affect is the
+    # cosine with the emotion latent. noise_from_arousal is extra noise
+    # vectors per unit of ||a||. future_noise is the mix amplitude per unit.
+    noise_from_arousal: float = 3.0
+    future_noise: float = 0.55
+    accuracy_floor: float = 0.34
+    risk_ceiling: float = 0.72
+    relation_similar: float = 0.55
 
     # Conversation loop.
     auto_wall_clock: bool = False

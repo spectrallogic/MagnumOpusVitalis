@@ -1,6 +1,6 @@
 # Magnum Opus Vitalis
 
-A latent-space overlay that gives a frozen open-source language model a small, persistent inner state: emotions as pressure in the model's own hidden space, memories that fade unless they mattered, and a subconscious that proposes vectors. Those vectors are added back into the model during generation.
+One add-on for a frozen open-source language model. Emotion, memory, relationships, and a layered subconscious are not separate features beside each other. They are one life, in the model's own hidden space, and the part that surfaces is written back through a gate that starts at zero.
 
 ![Vitalis](images/Vitalis.png)
 
@@ -15,48 +15,55 @@ Four mechanisms:
 1. **Emotion is a vector, and it moves like pressure.** Directions are extracted from the host. A pressure field in that same space integrates forces from events, memories, and background thoughts. Momentary emotion tracks the pressure with its own onset and drop-off. Mood is a slower reading of the momentary state. The blend steers generation.
 2. **Emotion changes memory.** How strongly something is stored depends on the magnitude and valence of the feeling at encoding. Recall is easier for traces that match the current feeling, and recalling a trace pushes some of that old feeling back into the pressure field.
 3. **Forgetting is a curve, not a delete flag.** Strength decays exponentially. The time constant grows with a significance score made of emotional magnitude, novelty, relevance, and rehearsal. Trivial traces fall through a floor. Significant ones stay.
-4. **A subconscious runs in the background.** It mixes noise, memories, and token sparks from the host embedding table, keeps what resonates with the moment, sometimes promotes a weak candidate on purpose, and emits one thought vector. That vector joins the steering signal. Imagined blends of two memories are stored and labeled as imagined.
+4. **A subconscious runs under the conscious model, and emotion runs through every layer of it.** The bottom layer holds memories, noise, and links between people, events, and ideas. The next layer mixes those pieces into several possible futures; emotional pressure decides which pieces are drawn and how much noise is added. Filters above that keep only what survives accuracy, benefit, risk, and affect. One or two thoughts surface. Together with the current feeling they steer the host. What was surfaced feeds back into memory and into the pressure field. Imagined blends of two memories are stored and labeled as imagined.
 
 The overlay has no trained weights. For a hidden size of 4096 and nine emotions it is one direction matrix, a valence axis, and a neutral baseline: about 360 KB. It loads in milliseconds once the basis has been extracted. Extracting the basis is one batched pass over a few dozen prompts, cached per model and layer.
 
 ## Architecture
 
 ```
-                         host causal LM
-                    (weights are never updated)
-                              │
-            encode(text)      │      generate(messages, δ)
-                 │            │            ▲
-                 ▼            │            │  add δ at one block
-          hidden state h      │            │
-                 │            │            │
-                 ▼            │     ┌──────┴──────────────────────────┐
-        appraise: project     │     │ δ = α_e · emotion               │
-        (h − baseline) onto   │     │   + α_s · thought               │
-        the emotion basis     │     │   + α_m · recalled memories     │
-                 │            │     └──────▲──────────────────────────┘
-                 ▼            │            │
-        force F in R^d        │            │
-                 │            │            │
-                 ▼            │            │
-     ┌──── pressure field P(t) ────────────┤
-     │  dissipates, so a kick fades        │
-     │  momentary a(t): onset, then drop   │
-     │  mood m(t): slow leak of a          │
-     └──────────┬──────────────────────────┘
-                │  ||a||, valence at encoding
-                ▼
-     ┌──── memory traces ──────────────────┐
-     │  w(t) = w0 · exp(−age / τ(sig))     │
-     │  recall re-applies the old feeling  │
-     └──────────┬──────────────────────────┘
-                │  samples, with noise and token sparks
-                ▼
-     ┌──── subconscious ───────────────────┐
-     │  L0 sea → L1 resonate → L2 reweight │
-     │  surprise charge → L3 one thought   │
-     └─────────────────────────────────────┘
+                    frozen causal LM  (weights never updated)
+                    early block          mid block         last block
+                       │                    │                  ▲
+                       │ frozen orth.       │ frozen           │ write gate
+                       │ projection         │ linear tap       │ starts at 0
+                       ▼                    ▼                  │
+            encode(text) ──────────► hidden state h ───────────┤
+                       │                                       │
+                       ▼                                       │
+              appraise onto the emotion basis                  │
+                       │                                       │
+                       ▼                                       │
+            ┌──── pressure P(t), momentary a(t), mood m(t) ────┤
+            │ onset, decay, blend, conflict                    │
+            └────────────┬─────────────────────────────────────┘
+                         │ emotion weights the store
+                         ▼
+            ┌──── substrate (persists) ────────────────────────┐
+            │ memories, with salience decay                    │
+            │ links: people — events — ideas, same decay       │
+            │ noise                                            │
+            └────────────┬─────────────────────────────────────┘
+                         │ pressure picks the pieces
+                         │ and how much noise is mixed in
+                         ▼
+            ┌──── futures: several candidate thoughts ─────────┐
+            └────────────┬─────────────────────────────────────┘
+                         │ each filter passes survivors only
+                         ▼
+                  accuracy → benefit → risk → affect
+                         │
+                         ▼
+                  one or two thoughts surface
+                         │
+                         ▼
+         life vector = emotion + surfaced thoughts + recall
+                         │
+                         ▼
+         h_last ← h_last + gate · RMS(h) · RMSNorm(life + correction)
 ```
+
+The conscious model is the frozen LM. It is steered by the life vector. It is not shown the candidates the filters threw away, and emotion words are not written into the prompt. A surfaced thought also pushes back on the pressure field, and a link it used is rehearsed, so the loop closes.
 
 Engine time moves when you call `elapse` or `dwell`, and, in the chat loop, by the wall clock between messages. There is no hidden thread competing with the model lock. A simulated hour is a loop over a handful of vectors.
 
@@ -172,34 +179,62 @@ A near-duplicate key rehearses the existing trace instead of storing a second co
 
 ## Subconscious
 
-This is the previous engine's four-layer stack, with the thread and the neuromodulator names removed.
+Emotion is not a module next to this stack. It is the pressure that weights the substrate, the bias on which pieces become futures, one of the filters, and half of the vector that is written back.
 
 | Layer | What it does |
 |---|---|
-| L0 sea | Gaussian noise, memory traces weighted by strength and emotion alignment, and a sample of the host's input embeddings (token sparks). |
-| L1 associative | Keep the candidates whose direction agrees with the current hidden state. |
-| L2 relational | Re-score by emotion and by what has been changing (the velocity of the emotion vector, or mood if nothing is moving). A charge accumulates and, when it reaches 1, a low-resonance candidate is promoted. The charge then has to rebuild. That rate, and its jitter, are the randomness variables. |
-| L3 emergent | If the top two scores are close, blend their vectors. Otherwise emit the winner. |
+| Substrate | Memories, noise, and relationship links. All three persist across turns. A memory and a link store the emotion latent from the moment they were written, and both decay with the same salience curve, so a strongly felt link outlasts a flat one. |
+| Futures | Several candidate thoughts, each a mix of substrate pieces. Emotional arousal raises the noise count and the amplitude of the mix. The noise is why a future is not just the nearest memory. A charge still builds, and when it reaches 1 a lower-ranked candidate is promoted and the charge has to rebuild. |
+| Accuracy | Grounding. A lived memory scores high. Gaussian noise scores low. A noisy mix sits in between. This is the mix weight, not a judgment that the sentence is true. When anything grounded is present, pure noise is dropped. |
+| Benefit | **Heuristic.** Cosine with the current hidden state: is this candidate about the turn in front of the model? On the phone, when MiniLM embedded the turn, that cosine is used instead. It is not a measured reward. |
+| Risk | **Heuristic.** Opposition to the mood, or to the direction the feeling is moving. Ungrounded noise is marked a bit riskier. It is not a forecast of harm. |
+| Affect | Cosine with the current emotion latent. Measured. This is the filter that breaks a tie toward the feeling. |
+| Surfacing | The strongest one or two. If their scores are close, their vectors are blended and the blend is what steers. The pruned rows stay on the bubble trace so a person can see the churn. They are not put in the prompt. |
 
-The thought is a unit vector, a salience in `[0, 1]`, a gloss, and a surprise flag. The gloss is memory text or a token string, not inner speech. The vector is added, faintly, to the pressure field and, more directly, to the residual stream.
+The gloss on a thought is the text of the pieces that formed it (a memory, a person's name, a token). It is not inner speech.
 
-When the blend's parents are both memories, the midpoint is stored as an **imagined** trace with confidence below 1, and only up to a fraction of the pool. The store can tell it from a lived trace. The old design mixed false memories into the same pool so the stack could not. This one labels them.
+Person and idea labels are a **heuristic**: a closed list (friend, mother, …) plus a capitalized-word rule, and content words longer than four letters. Similarity between events is not part of that heuristic. It is the cosine of their keys. The code says so in `vitalis/relations.py`.
+
+When the blend's parents are both memories, the midpoint is stored as an **imagined** trace with confidence below 1, and only up to a fraction of the pool. The store can tell it from a lived trace.
+
+## The write
+
+The life vector is one vector, not three knobs applied as three features:
+
+```
+life = α_e · tanh(||blend||) · blend/||blend||
+     + α_s · salience · thought
+     + α_m · tanh(mass) · (weighted recalled keys)
+```
+
+`α_e`, `α_s`, `α_m` only set the *direction*: how much of that direction is feeling, how much is the surfaced thought, how much is the memory that just came back. The defaults inside `VitalisConfig` are 3, 1, and 1.5. On a real host, `demo --model` and `chat` rescale them so the feeling's share matches 0.18 of the residual at full intensity, and the thought and the memory stay in that ratio. `--emotion-alpha` replaces the feeling's share.
+
+That direction is what gets written. On a Transformers host the write is a gate on the **last** block, not a second copy of the old mid-block addition:
+
+```
+h ← h + gate · RMS(h) · RMSNorm(life + correction(early, mid))
+```
+
+`gate` is a scalar parameter, initialized at **0**. The correction is a linear map from the two reads, and its weight is initialized at **0**. With both at zero the hook returns the block output unchanged, so attaching the add-on does not move a single logit. `python -m vitalis gate` shows that on a random 4-block GPT-2, then takes gradient steps on `1 - cosine(last hidden, target)` with the language-model weights frozen. Only the gate and the correction move.
+
+Two reads, both frozen buffers, no gradient:
+
+- **Early block.** A Gaussian matrix, reduced by QR so its columns are orthonormal.
+- **Mid block.** The same kind of map, aimed at the block the emotion basis was read from (layer 16 on Qwen2.5-1.5B). A `ModelAdapter` only chooses which index is early, mid, and last. The module is the same code at every hidden size. That is the portability. It is not a claim that a gate trained on one family works unchanged on another; that claim is not tested here.
+
+`chat` and `demo --model` open the gate from 0 to **0.18**. Because the proposal is RMS-normalized, a gate of 0.18 makes the write's RMS 0.18 of the hidden state's own RMS. That is the same engineering fraction the previous mid-block coefficient used. It is not a weight trained on a corpus. `--gate 0` leaves the gate shut: the model answers, and the life does not move it. `--gate 0.1` sets the scalar yourself.
+
+The planted mechanism demo has no residual stream. It still builds the same life vector and picks a fixed reply by cosine. The phone does the same with a logit bias. Both are labeled as stand-ins in the sections below.
+
+The older hook, which adds a vector at one block with no gate, is still in `vitalis/steering.py`. The host uses it only when no write gate is attached. Tests check that path on a tiny random GPT-2. A Qwen completion quoted further down was produced by that mid-block addition in the December 16 build. The current real-model path writes at the last block through the gate, at the same 0.18 fraction. Those quoted strings are not re-measured here.
 
 ## Steering
 
-During `generate`, a forward hook adds one vector to the output of a single block, broadcast across batch and time:
+The ungated hook is the fallback, used when no write gate is attached (the tests that build a tiny GPT-2, and any host that never calls `attach_writer`). It adds the life vector itself, not a unit direction scaled by a gate, to one block output. On the planted basis the residual RMS is `1/sqrt(d)`, so the default coefficient of 3 is a large push and the mechanism demo can show it. On a real model that same 3 is a couple of percent of one coordinate, which is why `chat` does not use this hook: it opens the gate instead. The fraction printed at extraction, `α / (residual_rms · sqrt(d))`, is still how to read an ungated coefficient. Above 1, the text usually falls apart.
 
-```
-δ = α_e · tanh(||v||) · v/||v||
-  + α_s · salience · thought
-  + α_m · tanh(mass) · (weighted recalled keys)
-```
+The hook site is the block output. Hugging Face's `hidden_states[0]` is the embedding, and the last entry can include a final norm; a hook does not have that ambiguity.
 
-`α_e`, `α_s`, `α_m` are activation-addition coefficients on unit vectors. The defaults inside `VitalisConfig` are 3, 1, and 1.5, which match the planted demo basis because that basis records a residual RMS of `1/sqrt(d)`. A real model's residual is much larger, and a coefficient of 3 is then a couple of percent of one coordinate: nothing you can read. `demo --model` and `chat` therefore pick the emotion coefficient whose full-intensity per-coordinate RMS is 0.18 of the residual measured at extraction, and keep the thought and memory coefficients in the same 3 : 1 : 1.5 ratio. `--emotion-alpha` replaces that emotion coefficient. The fraction is `α / (residual_rms · sqrt(d))`. Above 1, the text usually falls apart.
-
-The hook site is the block output, the same boundary the basis was read from. Hugging Face's `hidden_states[0]` is the embedding, and the last entry can include a final norm; a hook does not have that ambiguity.
-
-The prompt is the conversation. Emotion words are not written into it.
+The prompt is the conversation. Emotion words are not written into it. Pruned candidates are not written into it either.
 
 Supported block layouts, detected automatically: GPT-2 / Bloom (`transformer.h`), Llama / Mistral / Qwen / Gemma / Phi (`model.layers`), GPT-NeoX / Pythia (`gpt_neox.layers`), OPT (`model.decoder.layers`). Anything else should implement the small host interface below rather than depend on the heuristic.
 
@@ -223,7 +258,10 @@ Mechanism demo, no download. The host places text in a planted latent space, whi
 
 ```bash
 python -m vitalis demo
+python -m vitalis gate
 ```
+
+`gate` needs PyTorch and Transformers but no checkpoint. It prints the logit gap with the gate shut (zero) and the cosine after a few training steps.
 
 A real causal LM. The first run extracts a basis and caches it under `~/.cache/vitalis` (override with `VITALIS_CACHE`). The next run only reads that file.
 
@@ -368,7 +406,9 @@ The words are sampled from a real instruct model running in the page, via transf
 - **Qwen2.5-1.5B-Instruct, q4f16 on WebGPU**, when the browser reports a GPU and at least 8 GB of device memory. The file is about 1.2 GB. A recent Pixel 8 is in this group. If that session fails to start, the page loads the smaller model instead and says so.
 - **Qwen2.5-0.5B-Instruct**, q4f16 on WebGPU or q4 on WASM when there is no WebGPU or the device reports under 8 GB. q4 is about 0.75 GB. This is the checkpoint a mid-range phone can actually finish loading.
 
-The ONNX graph does not expose a decoder block's residual stream, so the page cannot do the Python hook's activation addition. The intervention that does run is a **logit bias** from that same checkpoint's tied word embeddings (the matrix shared with the output head, measured before quantization). One-versus-rest directions are bag-of-embeddings of the same probes the extractor uses. At each new token, the logit of every vocab item moves by how aligned that item's embedding is with the blend of momentary emotion and mood, after memory and the background thought have already updated the field. The gain is clamped. The system prompt does not name an emotion. The page states this mechanism in the note at the top. It is not activation addition, and it is not a canned line.
+The ONNX graph does not expose a decoder block's residual stream, so the page cannot run the write gate. The intervention that does run is a **logit bias**, and it is the phone's stand-in for that gate. The table is the checkpoint's tied word embeddings (the matrix shared with the output head, measured before quantization). One-versus-rest directions are bag-of-embeddings of the same probes the extractor uses. At each new token, the logit of every vocab item moves by how aligned that item's embedding is with one vector: the blend of momentary emotion and mood, plus the surfaced thought projected onto those same directions. The gain on the thought's share is 0.35 times its salience. That number is a heuristic scale, not a trained gate. The gain on the whole bias is clamped. The system prompt does not name an emotion and does not list the candidates that were pruned. The page says this in the note at the top. It is not activation addition, and it is not a canned line.
+
+Under the ring, the phone draws the stack while it runs. Substrate counts (memories, links, noise, arousal), then each candidate with benefit, risk, accuracy, and affect, the pruned ones struck through and the one or two that surfaced left bright. Benefit and risk are marked as heuristics in the "How" note. Accuracy is the grounding weight. Affect is the cosine with the current feeling. Names of people and ideas come from the same word list as the Python substrate, and the page says so. The field above the stack is still the pressure: nine channels, each with its own onset, and the slower mood behind them.
 
 What you said is read by MiniLM (q8, also on the device) projected onto those same probes, one versus the rest, and that vector is the force on the field. Recall uses the same MiniLM embedding, so a later sentence can bring a trace back. If MiniLM fails to start, the field falls back to the mean token cosine from the logit table and recall stays off; the page says which one happened. The ring's angles stay the Qwen2.5-1.5B layer-16 Gram matrix shipped in `recommended.json`.
 
@@ -421,14 +461,20 @@ For a host that does not already have a shipped basis, the default layer is abou
 pytest
 ```
 
-The math tests check the closed forms, not loose ranges: pressure is exactly half after one half-life, onset and drop-off match `1 − exp(−t/τ)` and `exp(−t/τ)` while the drive is held still, mood tracks a constant feeling with its own `τ`, a 120° pair conflicts and a 180° pair does not, emotional traces outlast flat ones by the Ebbinghaus formula, rehearsal beats an unrehearsed twin, mood-congruent recall breaks a tie, the surprise charge opens and must rebuild, and a sad planted sentence produces a steering vector with a positive sadness component. The hook test builds a 4-block random GPT-2 in memory and checks that the block output moves by exactly `δ`. Nothing is downloaded.
+The math tests check the closed forms, not loose ranges: pressure is exactly half after one half-life, onset and drop-off match `1 − exp(−t/τ)` and `exp(−t/τ)` while the drive is held still, mood tracks a constant feeling with its own `τ`, a 120° pair conflicts and a 180° pair does not, emotional traces outlast flat ones by the Ebbinghaus formula, rehearsal beats an unrehearsed twin, mood-congruent recall breaks a tie, the surprise charge opens and must rebuild, and a sad planted sentence produces a steering vector with a positive sadness component.
+
+The layer tests check the add-on as one stack. A resonant memory still surfaces. A link to a person pulls the future off an orthogonal memory. Pure noise that happens to match the turn is dropped by accuracy when a memory is present. A candidate opposed to the mood is dropped by risk. Affect breaks a tie toward the current feeling. Higher arousal adds noise futures. Emotional pressure biases which memory is drawn. A strongly felt link is still there after a flat one has fallen through the floor. The friend mentioned in the death sentence is still in the graph on the next turn, and it survives a save and a load. At most two rows are marked surfaced.
+
+The gate tests build the module at two hidden sizes. The early and mid matrices are orthonormal and frozen. With the gate at 0, a nonzero life vector leaves the hidden state and the logits unchanged. The open-gate formula matches `gate · RMS(h) · RMSNorm(direction)`. Six gradient steps on a random GPT-2, language-model weights frozen, move the gate and raise the cosine with the target. `python -m vitalis gate` prints the same demonstration.
+
+The ungated hook test builds a 4-block random GPT-2 in memory and checks that the block output moves by exactly `δ` when no gate is attached. Nothing is downloaded.
 
 ## What was kept from the previous engine
 
 The previous tree had two systems, `magnum_opus_v2` and `primordium`. This repository replaces both. A few pieces were carrying the idea and were rewritten into the overlay rather than abandoned:
 
 - **Contrastive directions and a block-output hook.** Same intervention family as activation addition and contrastive activation addition. The hook still writes the block output, not `hidden_states`, for the indexing reason the old code had already found.
-- **The four-layer subconscious.** Sea of noise, memories, and token sparks; associative filter; relational re-score; surprise charge; blend of the top two when they agree. That stack is the background process.
+- **The layered subconscious, rebuilt in Alan's terms.** Substrate, futures, filters, surfacing. The surprise charge and the blend of the top two are still there. Emotion now runs through every layer, and relationship links sit in the substrate next to memories.
 - **Memory as latent traces the subconscious samples**, with strength that decays, and a cap on imagined material in the pool.
 - **More than one timescale.** The old limbic state kept fast, medium, and slow copies of each emotion. Here that is pressure, momentary emotion, and mood, because the request was specifically for pressure in vector space rather than three coupled ledgers.
 - **An AR(1) reading of a lived series,** from primordium's `fit_dynamics`, restated as a time constant, and willing to say when a series is too flat to estimate.
@@ -442,7 +488,11 @@ Deliberately not carried over: the realtime thread, the face and the organism UI
 - Onset, decay, and the forgetting constants are chosen. They are easy to replace. They are not a fit to anyone's nervous system.
 - One block, one coefficient. The right coefficient is empirical and should be checked per model, with a steered completion next to an unsteered one, before anyone trusts the tone. Too large a coefficient garbles the text. Too small a one does nothing visible.
 - Memory is one vector and a string per exchange. There are no entities, no times, no "who said it."
-- The subconscious gloss is a retrieval, not a thought the model would endorse if you asked it.
+- The subconscious gloss is the text of the pieces that survived, not a thought the model would endorse if you asked it.
+- Benefit and risk are heuristics. Accuracy is a mix weight. Only affect, the pressure field, and the cosines are measurements of the host's geometry.
+- Person and idea labels are a word list. A name the list does not contain is missed unless it is capitalized mid-sentence. Similarity links are cosines; those are measured.
+- The write gate's 0.18 opening in `chat` is an engineering fraction, not a fit to a corpus. `fit_write_gate` and `python -m vitalis gate` are the training step, and they run on a tiny random model. A gate trained there is not a gate for Qwen.
+- The phone cannot read or write a residual stream. Its logit bias is a stand-in, including the 0.35 scale on the surfaced thought. The bubbling on the page is the real stack, running on MiniLM embeddings and the shipped emotion geometry, not a recording.
 - Imagined traces are blends. They are labeled. They can still be recalled, and a recalled blend re-evokes a diluted feeling. That is a creativity path and also a way to contaminate the store. The fraction cap is the only guard.
 - Forgetting here is session-scale. A trace that matters at six hours is not a trace that matters at six months.
 - Greedy decoding is the default so a difference between steered and unsteered text is the overlay's, not the sampler's.
@@ -457,14 +507,17 @@ vitalis/channels.py        onset, decay, valence priors
 vitalis/basis.py           directions, cache file
 vitalis/pressure.py        the field
 vitalis/memory.py          significance and the forgetting curve
-vitalis/subconscious.py    L0–L3
+vitalis/relations.py       people, events, ideas, and the links
+vitalis/subconscious.py    substrate, futures, filters, surfacing
+vitalis/gate.py            frozen reads, zero-init write gate
 vitalis/appraise.py        hidden state → force
-vitalis/steering.py        the hook, and where blocks live
+vitalis/steering.py        the ungated hook, and where blocks live
 vitalis/extract.py         one pass per host, then a file
-vitalis/engine.py          one turn: appraise, recall, dream, steer, store
+vitalis/engine.py          one turn of the whole add-on
 vitalis/hosts/             planted demo host, Transformers host
 vitalis/demo.py            the scripted session
-tests/                     math, memory, stack, hook, the demo's story
+site/src/layers.ts         the same stack in the phone page
+tests/                     math, layers, gate, hook, the demo's story
 ```
 
 ## References

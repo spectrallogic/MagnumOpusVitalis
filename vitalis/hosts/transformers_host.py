@@ -64,11 +64,17 @@ class TransformersHost:
         self._device = next(model.parameters()).device
         self._dtype = next(model.parameters()).dtype
         self.hook = SteeringHook().attach(model, self.layer)
+        # Set by vitalis.gate.attach_writer. When present, generation writes
+        # the life vector through the RMSNorm gate and leaves this hook at zero.
+        self.writer = None
         self._torch = torch
         del probe
 
     def close(self) -> None:
         self.hook.close()
+        if self.writer is not None:
+            self.writer.close()
+            self.writer = None
 
     def encode(self, text: str) -> np.ndarray:
         batch = self.encode_many([text])
@@ -80,12 +86,17 @@ class TransformersHost:
             return np.zeros((0, self.hidden_size), dtype=np.float64)
         saved = self.hook.delta
         self.hook.delta = None
+        # Appraisal has to be the model's own state. Suspend the write gate
+        # for the read, the same way the steering hook is cleared above.
+        token = self.writer.push(None) if self.writer is not None else None
         chunks = []
         try:
             for start in range(0, len(texts), batch_size):
                 chunks.append(self._encode_batch(texts[start : start + batch_size]))
         finally:
             self.hook.delta = saved
+            if self.writer is not None:
+                self.writer.pop(token)
         return np.concatenate(chunks, axis=0)
 
     def last_hidden(self, text: str, steer: np.ndarray | None) -> np.ndarray:
@@ -105,7 +116,13 @@ class TransformersHost:
         torch = self._torch
         prompt = self._format(messages)
         inputs = self._tokenize([prompt])
-        self._set_delta(steer)
+        token = None
+        if self.writer is not None:
+            # One write. The hook stays clear; the gate applies the life vector.
+            token = self.writer.push(steer)
+            self._set_delta(None)
+        else:
+            self._set_delta(steer)
         try:
             with torch.no_grad():
                 output = self.model.generate(
@@ -117,6 +134,8 @@ class TransformersHost:
                 )
         finally:
             self._set_delta(None)
+            if self.writer is not None:
+                self.writer.pop(token)
         prompt_len = int(inputs["input_ids"].shape[1])
         new_tokens = output[0, prompt_len:]
         text = self.tokenizer.decode(new_tokens, skip_special_tokens=True)
