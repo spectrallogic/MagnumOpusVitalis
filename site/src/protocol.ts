@@ -16,7 +16,7 @@ export type HostIn =
 export type HostOut =
   | { type: "model"; event: ModelEvent }
   | { type: "progress"; label: string; ratio: number }
-  | { type: "ready"; modelId: string; device: string; dtype: string; slug: string; embedder: boolean }
+  | { type: "ready"; modelId: string; device: string; dtype: string; slug: string; embedder: boolean; steering: boolean }
   | { type: "sense"; id: number; appraisal: number[]; embedding: number[] }
   | { type: "token"; id: number; text: string }
   | { type: "done"; id: number; text: string }

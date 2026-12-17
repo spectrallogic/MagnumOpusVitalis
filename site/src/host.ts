@@ -7,6 +7,7 @@ export interface ReadyModel {
   dtype: string;
   slug: string;
   embedder: boolean;
+  steering: boolean;
 }
 
 interface Pending {
