@@ -12,6 +12,7 @@ import {
 import type { HostIn, HostOut } from "./protocol";
 import { EMOTION_PROBES, NEUTRAL_PROBES, PROBE_NAMES, fitPrototypes, projectAppraisal, type Prototypes } from "./probes";
 import { appraiseTokens, applyLogitBias, parseBias, type BiasMeta, type BiasTable } from "./steer";
+import { CACHE_NAME, WEIGHT_BYTES, cacheHasUrl, weightFile, weightUrl } from "./modelStatus";
 
 env.allowLocalModels = false;
 if (env.backends.onnx.wasm) env.backends.onnx.wasm.numThreads = 1;
@@ -62,18 +63,88 @@ let meta: BiasMeta | null = null;
 let bias: EmotionLogits | null = null;
 let prototypes: Prototypes | null = null;
 let readySlug: Slug | null = null;
+let cachedUrls: string[] = [];
 
-function progress(label: string): (info: { status?: string; file?: string; progress?: number }) => void {
+async function snapshotCache(): Promise<void> {
+  cachedUrls = [];
+  try {
+    if (typeof caches === "undefined" || !(await caches.has(CACHE_NAME))) return;
+    const cache = await caches.open(CACHE_NAME);
+    const keys = await cache.keys();
+    cachedUrls = keys.map((request) => request.url);
+  } catch {
+    cachedUrls = [];
+  }
+}
+
+function progress(label: string): (info: {
+  status?: string;
+  file?: string;
+  name?: string;
+  progress?: number;
+  loaded?: number;
+  total?: number;
+}) => void {
   return (info) => {
-    const file = info.file ? info.file.split("/").pop() : "weights";
-    if (info.status === "progress" && typeof info.progress === "number") {
-      post({ type: "progress", label: `${label} · ${file}`, ratio: Math.max(0, Math.min(1, info.progress / 100)) });
-    } else if (info.status === "initiate" || info.status === "download") {
-      post({ type: "progress", label: `${label} · ${file}`, ratio: 0 });
-    } else if (info.status === "done" || info.status === "ready") {
-      post({ type: "progress", label, ratio: 1 });
+    const file = info.file ?? "";
+    const repo = typeof info.name === "string" ? info.name : "";
+    const fromCache = !!(file && repo && cacheHasUrl(cachedUrls, weightUrl(repo, file.replace(/^\//, ""))));
+    post({
+      type: "model",
+      event: {
+        kind: "file",
+        status: info.status ?? "",
+        file: file || label,
+        loaded: typeof info.loaded === "number" ? info.loaded : null,
+        total: typeof info.total === "number" ? info.total : null,
+        fromCache,
+      },
+    });
+    // The thin bar still moves when the library reports a real fraction.
+    if (info.status === "progress" && typeof info.progress === "number" && typeof info.total === "number" && typeof info.loaded === "number" && info.loaded < info.total) {
+      const name = file ? file.split("/").pop() : label;
+      post({ type: "progress", label: `${label} · ${name}`, ratio: Math.max(0, Math.min(1, info.loaded / info.total)) });
     }
   };
+}
+
+async function announceWeight(slug: Slug, dtype: "q4" | "q4f16"): Promise<void> {
+  const spec = MODELS[slug];
+  const file = weightFile(dtype);
+  const url = weightUrl(spec.onnx, file);
+  const fallback = slug === "qwen2.5-1.5b" ? WEIGHT_BYTES["qwen2.5-1.5b"].q4f16 : WEIGHT_BYTES["qwen2.5-0.5b"][dtype];
+  let saved = false;
+  let bytes: number | null = null;
+  try {
+    if (typeof caches !== "undefined" && (await caches.has(CACHE_NAME))) {
+      const cache = await caches.open(CACHE_NAME);
+      const hit = await cache.match(url);
+      if (hit) {
+        saved = true;
+        const len = Number(hit.headers.get("content-length"));
+        bytes = Number.isFinite(len) && len > 0 ? len : null;
+      }
+    }
+  } catch {
+    saved = false;
+  }
+  let approximate = false;
+  if (!saved) {
+    try {
+      const head = await fetch(url, { method: "HEAD" });
+      const len = Number(head.headers.get("content-length"));
+      if (head.ok && Number.isFinite(len) && len > 0) {
+        bytes = len;
+      } else {
+        bytes = fallback;
+        approximate = true;
+      }
+    } catch {
+      bytes = fallback;
+      approximate = true;
+    }
+  }
+  post({ type: "model", event: { kind: "cache", saved, bytes, approximate, label: spec.label } });
 }
 
 async function hasWebGPU(): Promise<boolean> {
@@ -141,6 +212,7 @@ async function loadGenerator(slug: Slug, gpu: boolean): Promise<{ device: string
   let last: unknown = null;
   for (const attempt of attempts) {
     try {
+      await announceWeight(slug, attempt.dtype);
       const pipe = await pipeline("text-generation", spec.onnx, {
         dtype: attempt.dtype,
         device: attempt.device,
@@ -151,10 +223,10 @@ async function loadGenerator(slug: Slug, gpu: boolean): Promise<{ device: string
       return attempt;
     } catch (error) {
       last = error;
+      const message = error instanceof Error ? error.message : String(error);
       post({
-        type: "progress",
-        label: `${spec.label} on ${attempt.device} did not start`,
-        ratio: 0,
+        type: "model",
+        event: { kind: "initializing", detail: `${spec.label} on ${attempt.device} did not start. ${message}` },
       });
     }
   }
@@ -193,8 +265,11 @@ function later(job: () => Promise<void>): void {
 }
 
 async function boot(base: string, prefer: "large" | "small"): Promise<void> {
+  post({ type: "model", event: { kind: "checking" } });
+  await snapshotCache();
   const gpu = await hasWebGPU();
   let slug: Slug = prefer === "large" && gpu ? "qwen2.5-1.5b" : "qwen2.5-0.5b";
+  await announceWeight(slug, slug === "qwen2.5-1.5b" || gpu ? "q4f16" : "q4");
   const embedderOk = await loadEmbedder();
   let device = "wasm";
   let dtype = "q4";
@@ -204,9 +279,11 @@ async function boot(base: string, prefer: "large" | "small"): Promise<void> {
   } catch (error) {
     if (slug === "qwen2.5-0.5b") throw error;
     post({
-      type: "progress",
-      label: "1.5B did not start; loading Qwen2.5-0.5B-Instruct instead",
-      ratio: 0,
+      type: "model",
+      event: {
+        kind: "initializing",
+        detail: "1.5B did not start. Checking the smaller Qwen2.5-0.5B-Instruct instead.",
+      },
     });
     slug = "qwen2.5-0.5b";
     await loadBias(base, slug);

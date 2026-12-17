@@ -1,5 +1,6 @@
 import "./style.css";
 import { Life, conflictOf, layoutEmotions, strengthAt, type Bubble, type Thought, type Turn, type WorldPack } from "./engine";
+import { CACHE_NAME, initialView, reduceStatus, type ModelEvent, type ModelView } from "./modelStatus";
 import { Host, preferredSize, type ReadyModel } from "./host";
 import type { ChatTurn } from "./protocol";
 import { attachVoice, type VoicePhase } from "./voice";
@@ -36,7 +37,16 @@ app.innerHTML = `
     <div class="clock" id="clock">0s</div>
   </header>
   <p class="note" id="note"></p>
-  <div class="progress" id="progress"><span id="bar"></span></div>
+  <section class="model" id="model" aria-live="polite">
+    <div class="model-title" id="model-title">Checking this phone</div>
+    <p class="model-body" id="model-body">Looking for a saved copy of the model.</p>
+    <p class="model-file" id="model-file"></p>
+    <div class="progress indeterminate" id="progress"><span id="bar"></span></div>
+    <div class="model-actions">
+      <button type="button" id="retry" hidden>Retry</button>
+      <button type="button" id="clear-model">Clear saved model</button>
+    </div>
+  </section>
   <div class="field-wrap"><canvas id="field" width="800" height="520"></canvas></div>
   <div class="channels" id="channels"></div>
   <section class="life" id="life" aria-label="Subconscious">
@@ -73,6 +83,13 @@ const log = document.querySelector("#log") as HTMLElement;
 const memories = document.querySelector("#memories") as HTMLElement;
 const statusEl = document.querySelector("#status") as HTMLElement;
 const bar = document.querySelector("#bar") as HTMLElement;
+const progressEl = document.querySelector("#progress") as HTMLElement;
+const modelCard = document.querySelector("#model") as HTMLElement;
+const modelTitle = document.querySelector("#model-title") as HTMLElement;
+const modelBody = document.querySelector("#model-body") as HTMLElement;
+const modelFile = document.querySelector("#model-file") as HTMLElement;
+const retryBtn = document.querySelector("#retry") as HTMLButtonElement;
+const clearBtn = document.querySelector("#clear-model") as HTMLButtonElement;
 const storyBtn = document.querySelector("#story") as HTMLButtonElement;
 const voiceBtn = document.querySelector("#voice") as HTMLButtonElement;
 const sendBtn = document.querySelector("#send") as HTMLButtonElement;
@@ -80,6 +97,9 @@ const input = document.querySelector("#input") as HTMLTextAreaElement;
 const ctx = canvas.getContext("2d")!;
 
 let life: Life | null = null;
+let modelView: ModelView = initialView();
+const modelChunks = new Map();
+let loadPlan: { base: string; prefer: "large" | "small" } | null = null;
 let layout: { x: number; y: number }[] = [];
 let model: ReadyModel | null = null;
 let busy = false;
@@ -113,10 +133,35 @@ function setStatus(text: string): void {
   statusEl.textContent = text;
 }
 
+function paintModel(view: ModelView): void {
+  modelView = view;
+  modelCard.dataset.phase = view.phase;
+  modelTitle.textContent = view.title;
+  modelBody.textContent = view.body;
+  modelFile.textContent = view.fileLine;
+  modelFile.hidden = !view.fileLine;
+  progressEl.hidden = !view.showBar;
+  progressEl.classList.toggle("indeterminate", view.indeterminate);
+  bar.style.width = view.percent == null ? "" : `${view.percent}%`;
+  retryBtn.hidden = !view.retry;
+  hostEl.textContent = view.phase === "ready" ? view.body : view.title;
+}
+
+function showModel(event: ModelEvent): void {
+  paintModel(reduceStatus(modelView, event, modelChunks));
+}
+
+function startModel(): void {
+  if (!loadPlan) return;
+  modelChunks.clear();
+  showModel({ kind: "checking" });
+  host.load(loadPlan.base, loadPlan.prefer);
+}
+
 function mechanismNote(ready: ReadyModel | null): void {
   const which = ready
     ? `Replies are sampled from ${ready.modelId} on this device (${ready.device}, ${ready.dtype}).`
-    : "The shell is up. A quantized Qwen2.5 instruct model is downloading in the background and stays cached in this browser.";
+    : "The shell is up. The card under this note says whether the model is already saved on this phone or still has to download.";
   const memory = !ready
     ? ""
     : ready.embedder
@@ -463,29 +508,50 @@ function startVoiceClock(): void {
   }, 500);
 }
 
-host.onProgress = (label, ratio) => {
-  if (model) return;
-  hostEl.textContent = label;
-  bar.style.width = `${Math.round(ratio * 100)}%`;
+host.onModel = (event) => {
+  if (model && event.kind !== "cleared") return;
+  showModel(event);
 };
 
 host.onReady = (ready) => {
   model = ready;
-  bar.style.width = "100%";
-  hostEl.textContent = `${ready.modelId} · ${ready.device}`;
+  showModel({ kind: "ready", label: ready.modelId, device: ready.device, dtype: ready.dtype });
   storyBtn.disabled = false;
   sendBtn.disabled = false;
   mechanismNote(ready);
-  setStatus("The model is on this device. The first download is the slow part; the next open uses the saved copy.");
+  setStatus("");
   log.innerHTML = `<p class="empty">Ask something, tap Live voice, or play the story. The two sharp lines in the story also sample once with the feeling held at zero, so you can see what the bias changed.</p>`;
 };
 
 host.onError = (message) => {
-  if (!model) {
-    hostEl.textContent = "the model did not start";
-    setStatus(message);
-  }
+  if (!model) showModel({ kind: "error", message });
 };
+
+retryBtn.addEventListener("click", () => {
+  if (!loadPlan) return;
+  model = null;
+  storyBtn.disabled = true;
+  sendBtn.disabled = true;
+  startModel();
+});
+clearBtn.addEventListener("click", () => void clearSavedModel());
+
+async function clearSavedModel(): Promise<void> {
+  clearBtn.disabled = true;
+  try {
+    if (typeof caches === "undefined") {
+      showModel({ kind: "error", message: "This browser has no saved-file storage." });
+      return;
+    }
+    const had = await caches.has(CACHE_NAME);
+    const removed = had ? await caches.delete(CACHE_NAME) : false;
+    showModel({ kind: "cleared", removed });
+  } catch (error) {
+    showModel({ kind: "error", message: error instanceof Error ? error.message : "Could not clear the saved model." });
+  } finally {
+    clearBtn.disabled = false;
+  }
+}
 
 storyBtn.addEventListener("click", () => void playStory());
 voiceBtn.addEventListener("click", () => {
@@ -526,7 +592,7 @@ document.querySelector("#form")!.addEventListener("submit", (event) => {
   const text = input.value;
   input.value = "";
   if (!model) {
-    setStatus("Still downloading the model. You can move time with +30s while you wait.");
+    setStatus("The model is not ready yet. You can move time with +30s while you wait.");
     return;
   }
   epoch += 1;
@@ -538,16 +604,11 @@ loadPack()
     life = new Life(pack, 1);
     layout = layoutEmotions(pack.gram);
     mechanismNote(null);
-    hostEl.textContent = "downloading the model…";
-    log.innerHTML = `<p class="empty">The field is live. The model is still downloading, so the first reply waits on that. +30s and +5 min work now.</p>`;
+    log.innerHTML = `<p class="empty">The field is live. The first reply waits until the model is ready. +30s and +5 min work now.</p>`;
     render();
-    const prefer = preferredSize();
-    setStatus(
-      prefer === "large"
-        ? "This device looks able to run Qwen2.5-1.5B-Instruct (about 1.2 GB, 4-bit). If it cannot, the page falls back to the 0.5B model."
-        : "Loading Qwen2.5-0.5B-Instruct, 4-bit. A phone without WebGPU, or with less than 8 GB, uses this smaller checkpoint.",
-    );
-    host.load(base(), prefer);
+    paintModel(initialView());
+    loadPlan = { base: base(), prefer: preferredSize() };
+    startModel();
   })
   .catch((err: unknown) => {
     note.textContent = err instanceof Error ? err.message : "Could not load.";

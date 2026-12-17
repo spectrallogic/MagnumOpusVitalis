@@ -1,3 +1,4 @@
+import type { ModelEvent } from "./modelStatus";
 import type { ChatTurn, HostOut } from "./protocol";
 
 export interface ReadyModel {
@@ -23,6 +24,7 @@ export class Host {
   private pending = new Map<number, Pending>();
   private nextId = 1;
   onProgress: (label: string, ratio: number) => void = () => {};
+  onModel: (event: ModelEvent) => void = () => {};
   onReady: (model: ReadyModel) => void = () => {};
   onError: (message: string) => void = () => {};
 
@@ -60,6 +62,10 @@ export class Host {
   }
 
   private receive(message: HostOut): void {
+    if (message.type === "model") {
+      this.onModel(message.event);
+      return;
+    }
     if (message.type === "progress") {
       this.onProgress(message.label, message.ratio);
       return;
